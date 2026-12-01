@@ -1,6 +1,6 @@
 # Session file (ss)
 
-> updated 2026-11-26 · v4.3.1
+> updated 2026-12-01 · v4.4.0
 
 One Markdown file per chat that holds where its work stands, so a successor, another client or the same chat after a compaction resumes without the owner re-explaining. AkiMCP names the file and reports on it; only the chat writes it. Decided in `plan/done/ss-session-file.md` (v1 and v2).
 
@@ -112,4 +112,4 @@ No tool: `aki__search_content` with query `^status: (active|waiting)` and path `
 
 ## Limits
 
-On a web chat the model is the only writer: AkiMCP cannot tell chats apart (`CLAUDE.md` § Runtime, OAuth & session lifecycle) and never sets `status` itself. A chat whose host compacts away both the rule and the path starts a new ss on its next context call; HTTP chat agents following `public/guide/mcp-http/v1.md` avoid losing `ss` across compaction by storing it alongside session state in one private persistent workspace file (`akimcp.md`, never committed or exported, scrubbed on revoke) or falling back to `/tmp/akimcp.json` (`0600`) in an isolated subshell.
+On a web chat the model is the only writer: AkiMCP cannot tell chats apart (`CLAUDE.md` § Runtime, OAuth & session lifecycle) and never sets `status` itself. A chat whose host compacts away both the rule and the path starts a new ss on its next context call; HTTP chat agents following `public/guide/mcp-http.md` avoid losing `ss` across compaction by storing it alongside session state in one private `0600` JSON file outside the app/repo workspace (`$HOME/.akimcp/token.json` or `/tmp/akimcp/token.json`, deleted on revoke).
