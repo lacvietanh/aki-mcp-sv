@@ -191,6 +191,11 @@ footer { border-top: 1px solid var(--line); margin-top: 24px; padding: 24px 0 28
 .datatable tr.pending, .datatable tr.off { opacity: .6; }
 .datatable td.wrap { white-space: normal; }
 .datatable td button + button { margin-left: 4px; }
+.datatable td button.temp-revoke { margin-left: 12px; }
+.datatable td button.temp-revoke:hover { border-color: var(--err); color: var(--err); }
+.temp-name-head, .temp-rename-row { display: inline-flex; align-items: center; gap: 6px; }
+.temp-rename-btn { padding: 2px 7px; font-size: 11px; }
+.temp-rename-input { width: 170px; padding: 3px 7px; font-size: 12px; }
 th[data-sort] { cursor: pointer; user-select: none; }
 th[data-sort]:hover, th[data-sort]:focus-visible { color: var(--accent); }
 button:focus-visible, .tab:focus-visible, .tier-btn:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .copy:focus-visible, th[data-sort]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

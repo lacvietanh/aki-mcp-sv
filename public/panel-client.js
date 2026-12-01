@@ -336,29 +336,112 @@ const untilText = (ms) => {
   const minutes = Math.max(0, Math.round((ms - Date.now()) / 60000));
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
-function tempNameCell({ id, name }) {
+let editingTempId = null;
+let editingTempDraft = '';
+let lastTempData = null;
+
+function tempNameCell({ id, name }, supportsRename) {
   const box = document.createElement('div');
   const shortId = id.slice(0, 8);
+  if (editingTempId === id) {
+    const row = document.createElement('div');
+    row.className = 'temp-rename-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 48;
+    input.className = 'temp-rename-input';
+    input.value = editingTempDraft;
+    input.placeholder = 'Optional name (empty to clear)';
+    input.setAttribute('aria-label', 'Temporary token name');
+    input.oninput = () => { editingTempDraft = input.value; };
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'primary';
+    save.textContent = 'Save';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    const doCancel = () => {
+      editingTempId = null;
+      editingTempDraft = '';
+      if (lastTempData) renderTempTokens(lastTempData);
+    };
+    const doSave = () => act(save, 'msgTemp', async () => {
+      const { message } = await api('POST', '/api/temp-token/rename', { id, newName: input.value });
+      editingTempId = null;
+      editingTempDraft = '';
+      await loadTempTokens();
+      return message;
+    });
+    save.onclick = doSave;
+    cancel.onclick = doCancel;
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doSave(); }
+      else if (e.key === 'Escape') { e.preventDefault(); doCancel(); }
+    };
+    row.append(input, save, cancel);
+    box.append(row, mutedNote(shortId));
+    return box;
+  }
+  const head = document.createElement('div');
+  head.className = 'temp-name-head';
   if (name) {
     const strong = document.createElement('strong');
     strong.textContent = name;
-    box.append(strong, mutedNote(shortId));
+    head.append(strong);
   } else {
     const span = document.createElement('span');
     span.className = 'mono';
     span.textContent = shortId;
-    box.append(span);
+    head.append(span);
   }
+  if (supportsRename !== false) {
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'temp-rename-btn';
+    rename.textContent = 'Rename';
+    rename.onclick = () => {
+      editingTempId = id;
+      editingTempDraft = name || '';
+      if (lastTempData) renderTempTokens(lastTempData);
+      const input = document.querySelector('#tempList input.temp-rename-input');
+      if (input) { input.focus(); input.select(); }
+    };
+    head.append(rename);
+  }
+  box.append(head);
+  if (name) box.append(mutedNote(shortId));
   return box;
+}
+function revealTempButton({ id }, kind, label) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = label;
+  btn.onclick = () => act(btn, 'msgTemp', async () => {
+    const data = await api('POST', '/api/temp-token/reveal', { id });
+    const value = kind === 'token' ? data.token : data.kickoff;
+    const copied = await navigator.clipboard.writeText(value).then(() => true, () => false);
+    if (!copied) throw new Error('clipboard write blocked by browser');
+    setTimeout(() => {
+      const old = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => (btn.textContent = old), 1200);
+    }, 0);
+    return kind === 'token' ? 'copied raw token' : `copied kickoff, valid until ${new Date(data.expires).toLocaleTimeString()}`;
+  });
+  return btn;
 }
 function revokeTempButton({ id, name }) {
   const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'temp-revoke';
   btn.textContent = 'Revoke';
   btn.onclick = () => {
     const label = name ? `"${name}" (${id.slice(0, 8)})` : id.slice(0, 8);
     if (!confirm(`Revoke temporary token ${label}?`)) return;
     return act(btn, 'msgTemp', async () => {
       const { message } = await api('POST', '/api/temp-token/revoke', { id });
+      if (editingTempId === id) { editingTempId = null; editingTempDraft = ''; }
       await loadTempTokens();
       return message;
     });
@@ -367,6 +450,7 @@ function revokeTempButton({ id, name }) {
 }
 function extendTempButton({ id }, minutes) {
   const btn = document.createElement('button');
+  btn.type = 'button';
   btn.textContent = `+${minutes} min`;
   btn.onclick = () => act(btn, 'msgTemp', async () => {
     const { message } = await api('POST', '/api/temp-token/extend', { id });
@@ -381,22 +465,34 @@ function tempUsedCell({ lastSeen, lastAddress, lastAgent }) {
   box.append(timeCell(lastSeen), mutedNote([lastAddress, lastAgent].filter(Boolean).join(' · ')));
   return box;
 }
-function tempActions(token, minutes) {
+function tempActions(token, minutes, supportsReveal) {
   const box = document.createDocumentFragment();
+  if (supportsReveal !== false) {
+    box.append(revealTempButton(token, 'kickoff', 'Copy kickoff'), revealTempButton(token, 'token', 'Copy token'));
+  }
   box.append(extendTempButton(token, minutes), revokeTempButton(token));
   return box;
 }
-async function loadTempTokens() {
-  const { tokens, extendMinutes } = await api('GET', '/api/temp-tokens');
+function renderTempTokens({ tokens, extendMinutes, supportsRename, supportsReveal }) {
   renderTable('tempList', [
-    ['Name', tempNameCell, { sortValue: (t) => t.name || t.id }],
+    ['Name', (t) => tempNameCell(t, supportsRename), { sortValue: (t) => t.name || t.id }],
     ['Created', (t) => timeCell(t.created), { sortValue: (t) => t.created }],
     ['Expires in', (t) => untilText(t.expires), { sortValue: (t) => t.expires }],
     ['Last used', tempUsedCell, { sortValue: (t) => t.lastSeen }],
-    ['', (t) => tempActions(t, extendMinutes), NOT_SORTABLE],
+    ['', (t) => tempActions(t, extendMinutes, supportsReveal), NOT_SORTABLE],
   ], tokens, 'No active temporary tokens. Mint one above when you start a web chat.');
   document.getElementById('revokeAllTemp').hidden = tokens.length < 2;
   if (!tokens.length) for (const id of ['tempKickoff', 'tempKickoffNote']) document.getElementById(id).hidden = true;
+}
+async function loadTempTokens({ fromPoll = false } = {}) {
+  const data = await api('GET', '/api/temp-tokens');
+  lastTempData = data;
+  if (editingTempId && !data.tokens.some((t) => t.id === editingTempId)) {
+    editingTempId = null;
+    editingTempDraft = '';
+  }
+  if (fromPoll && editingTempId) return;
+  renderTempTokens(data);
 }
 
 function addCallbackButton(text, match, value, confirmText) {
@@ -1058,7 +1154,7 @@ loadSecurity().catch((e) => say('msgLimits', e.message, false));
 loadProviders().catch((e) => say('msgProviders', e.message, false));
 loadLog().catch((e) => say('msgLogSettings', e.message, false));
 loadTempTokens().catch((e) => say('msgTemp', e.message, false));
-setInterval(() => loadTempTokens().catch(() => {}), 30_000);
+setInterval(() => loadTempTokens({ fromPoll: true }).catch(() => {}), 30_000);
 loadPostmanDaemon().catch((e) => { document.getElementById('msgPmDaemon').textContent = e.message; });
 maybeRefreshCallbacks();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') maybeRefreshCallbacks(); });

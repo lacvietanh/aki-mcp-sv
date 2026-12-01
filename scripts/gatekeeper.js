@@ -10,7 +10,6 @@ import { logSecurity } from './security-log.js';
 import { failures, registrations, clientKey } from './rate-limit.js';
 import { gatePort } from './userdata.js';
 
-const STATIC_ALIASES = { '/favicon.ico': '/favicon/favicon.ico' };
 // Only a rejected credential counts: protocol errors and unknown paths happen during normal connects and must never lock the owner out.
 const FAILURE_STATUS = 401;
 const OAUTH_PATHS = /^(\/\.well-known\/|\/authorize$|\/token$|\/revoke$)/;
@@ -126,7 +125,7 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
       return res.end('server push not supported');
     }
 
-    if (req.method === 'GET' && await serveStatic(res, path, STATIC_ALIASES)) return;
+    if (req.method === 'GET' && await serveStatic(res, path)) return;
 
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end('not found');

@@ -484,9 +484,11 @@ export const ROUTES = {
   'GET /api/security': async () => ({ limits: readLimits(), defaults: LIMIT_DEFAULTS, blocked: failures.blockedList(), clients: listClients(), callers: listCallers(), log: readSecurityLog() }),
   // AIObox's connect and readiness read the bearer token here with x-panel-token instead of tokens.json, so that file's format stays free (docs/plan/done/akimcp-aiobox-boundary-plan.md § 4 I4).
   'GET /api/access-token': async () => ({ accessToken: getOrIssueAccessToken() }),
-  // The plain token leaves only in this reply (docs/plan/done/web-chat-client.md); a web chat reaches the public origin, so loopback-only runs have nothing to hand out.
+  // RAM-only temp tokens; list stays secret-free, mint/reveal send no-store (IMPORTANT-akimcp-aiobox-contract.md).
   'POST /api/temp-token': async (body, ctx) => runTempTokenOp({ op: 'mint', name: body?.name, mode: 'in-process', getOrigin: () => ctx.origin ?? null }),
   'GET /api/temp-tokens': async () => runTempTokenOp({ op: 'list', mode: 'in-process' }),
+  'POST /api/temp-token/rename': async (body) => runTempTokenOp({ op: 'rename', id: body?.id, name: body?.name, target: body?.target, newName: body?.newName, by: 'from the panel', mode: 'in-process' }),
+  'POST /api/temp-token/reveal': async (body, ctx) => runTempTokenOp({ op: 'reveal', id: body?.id, name: body?.name, target: body?.target, mode: 'in-process', getOrigin: () => ctx.origin ?? null }),
   'POST /api/temp-token/extend': async (body) => runTempTokenOp({ op: 'extend', id: body?.id, name: body?.name, target: body?.target, by: 'from the panel', mode: 'in-process' }),
   'POST /api/temp-token/revoke': async (body) => runTempTokenOp({ op: 'revoke', id: body?.id, name: body?.name, target: body?.target, all: body?.all === true, by: 'from the panel', mode: 'in-process' }),
   // Only roll === true rolls: a removed client still holds the shared token, so cutting it rolls it for every Bearer holder. AIObox calls this (docs/plan/done/IMPORTANT-akimcp-aiobox-contract.md).
@@ -547,6 +549,8 @@ export const ROUTES = {
   },
 };
 
+const NO_STORE_ROUTES = new Set(['GET /api/access-token', 'POST /api/temp-token', 'POST /api/temp-token/reveal']);
+
 export function startPanel({ port, token, origin, ingress, client, passphrase, updateInfo, isDev = false, onFatal }) {
   const server = http.createServer(async (req, res) => {
     const [urlPath, query] = (req.url || '').split('?');
@@ -567,10 +571,11 @@ export function startPanel({ port, token, origin, ingress, client, passphrase, u
     if (!handler) return json(res, 404, { error: 'not found' });
     if (req.headers['x-panel-token'] !== token) return json(res, 403, { error: 'wrong panel token: reload the panel from the URL printed in the terminal' });
 
+    const headers = NO_STORE_ROUTES.has(route) ? { 'Cache-Control': 'no-store' } : undefined;
     try {
-      json(res, 200, await handler(JSON.parse((await readBody(req)) || '{}'), { updateInfo, origin }));
+      json(res, 200, await handler(JSON.parse((await readBody(req)) || '{}'), { updateInfo, origin }), headers);
     } catch (e) {
-      json(res, 400, { error: e.message });
+      json(res, 400, { error: e.message }, headers);
     }
   });
 

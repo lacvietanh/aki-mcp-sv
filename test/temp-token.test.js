@@ -23,6 +23,8 @@ const {
   mintTempToken,
   revokeTempToken,
   listTempTokens,
+  renameTempToken,
+  getTempTokenSecret,
   resolveTempTokenId,
   extendTempToken,
   extendTempTokenById,
@@ -30,7 +32,8 @@ const {
 } = await import('../scripts/oauth.js');
 const { startGatekeeper } = await import('../scripts/gatekeeper.js');
 const { handleStreamableMcp, setBridgeOrigin } = await import('../scripts/streamable-bridge.js');
-const { ROUTES } = await import('../scripts/panel.js');
+const { ROUTES, startPanel } = await import('../scripts/panel.js');
+const { GUIDE_URL, tempTokenKickoff } = await import('../scripts/config-page.js');
 const { writeLock, clearLock } = await import('../scripts/instance-lock.js');
 
 const bearer = (token) => `Bearer ${token}`;
@@ -109,46 +112,137 @@ try {
   assert.deepEqual(listTempTokens(), []);
   await assert.rejects(() => ROUTES['POST /api/temp-token/extend']({ id: extendId }), /no live temporary token/);
 
-  // Panel mint: needs a public origin, returns the labelled block once, and the token it carries works.
+  // Panel mint: needs a public origin, returns the labelled block, and the token it carries works.
   await assert.rejects(() => ROUTES['POST /api/temp-token']({}, {}), /public address/);
   const minted = await ROUTES['POST /api/temp-token']({}, { origin: 'https://akimcp.example' });
   const labels = Object.fromEntries(minted.kickoff.split('\n').filter((line) => /^[A-Z_]+: /.test(line)).map((line) => line.split(': ')));
-  assert.deepEqual(Object.keys(labels), ['GUIDE', 'MCP_URL', 'TOKEN', 'EXPIRES']);
+  assert.deepEqual(Object.keys(labels), ['GUIDE', 'MCP_URL', 'TOKEN']);
   assert.equal(labels.MCP_URL, 'https://akimcp.example/mcp');
-  assert.match(labels.GUIDE, /^https:\/\/akimcp\.top\/guide\/mcp-http\/v1\.md$/);
+  assert.equal(labels.GUIDE, 'https://akimcp.top/guide/mcp-http.md');
+  assert.equal(GUIDE_URL, 'https://akimcp.top/guide/mcp-http.md');
   assert.equal(bearerStatus(bearer(labels.TOKEN)), 'valid');
 
-  // Panel list and revoke by id: only live tokens are listed, and the panel's revoke ends that one token.
-  const { tokens } = await ROUTES['GET /api/temp-tokens']();
-  assert.equal(tokens.length, 1);
-  assert.equal((await ROUTES['POST /api/temp-token/revoke']({ id: tokens[0].id })).message, 'revoked 1 temporary token');
+  // Panel list stays strictly secret-free and advertises rename/reveal capabilities.
+  const listed = await ROUTES['GET /api/temp-tokens']();
+  assert.equal(listed.supportsRename, true);
+  assert.equal(listed.supportsReveal, true);
+  assert.equal(listed.tokens.length, 1);
+  assert.equal('token' in listed.tokens[0], false, 'GET /api/temp-tokens must never expose token');
+  assert.equal('kickoff' in listed.tokens[0], false, 'GET /api/temp-tokens must never expose kickoff');
+
+  // Panel rename: unnamed -> named -> case-only rename -> duplicate refused -> clear name.
+  const ren1 = await ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: '  foo  ' });
+  assert.equal(ren1.ok, true);
+  assert.equal(ren1.name, 'foo');
+  const renCase = await ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: 'Foo' });
+  assert.equal(renCase.name, 'Foo', 'case-only self-rename succeeds');
+  const peer = await ROUTES['POST /api/temp-token']({ name: 'bar' }, { origin: 'https://akimcp.example' });
+  await assert.rejects(() => ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: 'BAR' }), /already exists/);
+  const renClear = await ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: '' });
+  assert.equal(renClear.name, null);
+  assert.match(readFileSync(path.join(dir, 'security.log'), 'utf8'), /renamed "foo" -> "Foo"/);
+  await ROUTES['POST /api/temp-token/revoke']({ id: peer.id });
+
+  // Panel reveal: returns live token + dynamically rebuilt kickoff reflecting live origin and updated name; scrubbed on revoke/expiry/hard-roll.
+  const revBefore = await ROUTES['POST /api/temp-token/reveal']({ id: listed.tokens[0].id }, { origin: 'https://akimcp.example' });
+  assert.equal(revBefore.ok, true);
+  assert.equal(revBefore.token, labels.TOKEN);
+  assert.equal(revBefore.guideUrl, GUIDE_URL);
+  assert.equal(revBefore.kickoff, minted.kickoff);
+  await ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: 'rev-renamed' });
+  const extBeforeRev = await ROUTES['POST /api/temp-token/extend']({ id: listed.tokens[0].id });
+  const revAfterExt = await ROUTES['POST /api/temp-token/reveal']({ id: listed.tokens[0].id }, { origin: 'https://live-origin.example' });
+  assert.ok(revAfterExt.kickoff.includes(`MCP_URL: https://live-origin.example/mcp`));
+  assert.ok(revAfterExt.kickoff.includes('NAME: rev-renamed'), 'reveal rebuilds kickoff with updated token name');
+  assert.ok(!revAfterExt.kickoff.includes('EXPIRES:'), 'kickoff omits volatile EXPIRES line');
+  assert.equal(revAfterExt.expires, extBeforeRev.expires, 'JSON response still returns extended expires');
+
+  // Revoking scrubs plaintext token from RAM immediately.
+  assert.equal((await ROUTES['POST /api/temp-token/revoke']({ id: listed.tokens[0].id })).message, 'revoked 1 temporary token');
   assert.equal(bearerStatus(bearer(labels.TOKEN)), 'retired');
+  assert.equal(getTempTokenSecret({ id: listed.tokens[0].id }), null, 'revoked token secret is scrubbed');
+  await assert.rejects(() => ROUTES['POST /api/temp-token/reveal']({ id: listed.tokens[0].id }, { origin: 'https://akimcp.example' }), /no live temporary token/);
+  await assert.rejects(() => ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: 'ghost' }), /no live temporary token/);
   assert.deepEqual((await ROUTES['GET /api/temp-tokens']()).tokens, []);
 
-  // Guide serves as markdown and covers akimcp.md, 0600 /tmp/akimcp.json fallback, User-Agent, 403/fail-closed, DELETE cleanup, and POST revoke_self.
-  const guide = await fetch(`${origin}/guide/mcp-http/v1.md`);
-  assert.equal(guide.status, 200);
-  assert.equal(guide.headers.get('content-type'), 'text/markdown; charset=utf-8');
-  const guideText = await guide.text();
+  // Expiry and hard roll also scrub plaintext secrets in RAM.
+  const expTok = mintTempToken({ name: 'exp-scrub' });
+  assert.equal(getTempTokenSecret({ id: expTok.id })?.token, expTok.token);
+  Date.now = () => realNow() + 5 * 3600_000;
+  assert.equal(getTempTokenSecret({ id: expTok.id }), null, 'expired token secret is scrubbed');
+  Date.now = realNow;
+  assert.equal(getTempTokenSecret({ id: expTok.id }), null, 'scrubbed secret stays null even if clock moves back');
+  const hardTok = mintTempToken({ name: 'hard-scrub' });
+  assert.equal(getTempTokenSecret({ id: hardTok.id })?.token, hardTok.token);
+  rotateAccessToken({ revokeRefresh: true });
+  assert.equal(getTempTokenSecret({ id: hardTok.id }), null, 'hard roll scrubs temp token secret');
+
+  // Guide serves byte-identically at /guide/mcp-http.md and permanent alias /guide/mcp-http/v1.md on BOTH gatekeeper and panel, and §0 kickoff matches tempTokenKickoff verbatim.
+  const guideCanon = await fetch(`${origin}/guide/mcp-http.md`);
+  const guideAlias = await fetch(`${origin}/guide/mcp-http/v1.md`);
+  assert.equal(guideCanon.status, 200);
+  assert.equal(guideAlias.status, 200);
+  assert.equal(guideCanon.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.equal(guideAlias.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  const guideText = await guideCanon.text();
+  assert.equal(await guideAlias.text(), guideText, 'gatekeeper /guide/mcp-http/v1.md must be byte-identical to /guide/mcp-http.md');
+
+  const livePanelToken = 'panel-guide-and-nostore-token';
+  const livePanel = startPanel({ port: 0, token: livePanelToken, origin: 'https://akimcp.example', ingress: 'funnel', client: { clientId: 'c', clientSecret: 's' }, passphrase: 'p', updateInfo: { mcp: {}, rule: {} } });
+  if (!livePanel.listening) await once(livePanel, 'listening');
+  const livePanelBase = `http://127.0.0.1:${livePanel.address().port}`;
+  try {
+    const pGuideCanon = await fetch(`${livePanelBase}/guide/mcp-http.md`);
+    const pGuideAlias = await fetch(`${livePanelBase}/guide/mcp-http/v1.md`);
+    assert.equal(pGuideCanon.status, 200);
+    assert.equal(pGuideAlias.status, 200);
+    assert.equal(pGuideCanon.headers.get('content-type'), 'text/markdown; charset=utf-8');
+    assert.equal(pGuideAlias.headers.get('content-type'), 'text/markdown; charset=utf-8');
+    assert.equal(await pGuideCanon.text(), guideText, 'panel /guide/mcp-http.md matches canonical guide');
+    assert.equal(await pGuideAlias.text(), guideText, 'panel /guide/mcp-http/v1.md is byte-identical');
+
+    // Cache-Control: no-store on /api/access-token, /api/temp-token, and /api/temp-token/reveal.
+    const accRes = await fetch(`${livePanelBase}/api/access-token`, { headers: { 'x-panel-token': livePanelToken } });
+    assert.equal(accRes.headers.get('cache-control'), 'no-store');
+    const mintHttp = await fetch(`${livePanelBase}/api/temp-token`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-panel-token': livePanelToken }, body: JSON.stringify({ name: 'no-store-check' }) });
+    assert.equal(mintHttp.status, 200);
+    assert.equal(mintHttp.headers.get('cache-control'), 'no-store');
+    const mintHttpBody = await mintHttp.json();
+    const revHttp = await fetch(`${livePanelBase}/api/temp-token/reveal`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-panel-token': livePanelToken }, body: JSON.stringify({ id: mintHttpBody.id }) });
+    assert.equal(revHttp.status, 200);
+    assert.equal(revHttp.headers.get('cache-control'), 'no-store');
+    assert.equal((await revHttp.json()).token, mintHttpBody.token);
+    await ROUTES['POST /api/temp-token/revoke']({ id: mintHttpBody.id });
+  } finally {
+    livePanel.closeAllConnections();
+    livePanel.close();
+    await once(livePanel, 'close');
+  }
+
+  const kickoffLead = tempTokenKickoff({ mcpUrl: 'https://x/mcp', token: 't' }).split('\n')[0];
   for (const snippet of [
-    '`akimcp.md`',
-    'Hard security lock:',
-    '`/tmp/akimcp.json`',
-    'NamedTemporaryFile("w", dir="/tmp", delete=False',
-    'os.chmod(tmp, 0o600)',
-    'os.replace(tmp, "/tmp/akimcp.json")',
-    '`User-Agent` | `akimcp-client/1.0`',
+    '> Guide rev 3 · AkiMCP 4.4+',
+    kickoffLead,
+    `GUIDE: ${GUIDE_URL}`,
+    'never write `TOKEN` or `token.json` inside an app or repo workspace',
+    '$HOME/.akimcp/token.json',
+    '/tmp/akimcp/token.json',
+    'NamedTemporaryFile("w", dir=D, delete=False',
+    'os.chmod(t, 0o600); os.replace(t, F)',
+    'User-Agent: akimcp-client/1.0',
     "-A 'akimcp-client/1.0'",
     '`403 Forbidden`',
-    'fail closed at once: ask the owner for a new kickoff block; never scan other `/tmp/*` files',
-    '&& rm -f /tmp/akimcp.json',
-    'plus optional `ss` and `handle`',
+    'fail closed',
+    'never scan other `/tmp/*` files',
+    '{"workingPath":"/abs/path/to/repo"}',
     '"op":"revoke_self"',
   ]) {
-    assert.ok(guideText.includes(snippet), `guide v1.md missing: ${snippet}`);
+    assert.ok(guideText.includes(snippet), `guide mcp-http.md missing: ${snippet}`);
   }
-  assert.doesNotMatch(guideText, /cannot revoke the token itself/i, 'v1.md must not claim POST-only clients cannot revoke on 4.3.0+');
-  assert.doesNotMatch(guideText, /AIObox|chủ|lead/i, 'public v1.md keeps neutral owner terminology');
+  assert.ok(guideText.split('\n').length <= 120, `mcp-http.md stays compact (${guideText.split('\n').length} lines)`);
+  assert.ok(Buffer.byteLength(guideText, 'utf8') <= 8192, `mcp-http.md fits 8 KiB shell buffers (${Buffer.byteLength(guideText, 'utf8')} bytes)`);
+  assert.doesNotMatch(guideText, /cannot revoke the token itself/i, 'mcp-http.md must not claim POST-only clients cannot revoke on 4.3.0+');
+  assert.doesNotMatch(guideText, /AIObox|chủ|lead/i, 'public mcp-http.md keeps neutral owner terminology');
 
   // Name normalization, NFC, control-char stripping, length caps, case-insensitive uniqueness, selector conflicts, 7-day extend cap, and 64-live cap.
   assert.equal(normalizeTempTokenName(undefined), null);
@@ -162,7 +256,8 @@ try {
   const namedA = await ROUTES['POST /api/temp-token']({ name: '  AIStudio-P60\nWorker  ' }, { origin: 'https://akimcp.example' });
   assert.equal(namedA.name, 'AIStudio-P60 Worker');
   assert.equal(bearerPrincipal(bearer(namedA.token)).name, 'AIStudio-P60 Worker');
-  assert.ok(!namedA.kickoff.includes('AIStudio-P60 Worker'), 'kickoff stays 0 extra chars without NAME:');
+  assert.ok(namedA.kickoff.includes('NAME: AIStudio-P60 Worker'), 'named kickoff includes NAME: line');
+  assert.ok(!namedA.kickoff.includes('EXPIRES:'), 'kickoff omits volatile EXPIRES: line');
   assert.match(readFileSync(path.join(dir, 'security.log'), 'utf8'), /name="AIStudio-P60 Worker"/);
 
   // Case-insensitive duplicate live name is refused.
@@ -265,6 +360,17 @@ try {
   const mint2 = JSON.parse(mint2Res.content[0].text);
   assert.equal(mint2.name, 'agent-beta');
 
+  // MCP tool aki__temp_token strictly rejects op="reveal" for EVERY caller (access and temp).
+  for (const tok of [activeShared, alphaToken]) {
+    const revAttempt = await mcpPost(tok, {
+      jsonrpc: '2.0',
+      id: 77,
+      method: 'tools/call',
+      params: { name: 'aki__temp_token', arguments: { op: 'reveal', name: 'agent-alpha', receipt } },
+    }, sid);
+    assert.ok(revAttempt.json.error || revAttempt.json.result?.isError, 'aki__temp_token op="reveal" must be rejected');
+  }
+
   // Temp-token caller (alphaToken) CANNOT mint, extend, or revoke other tokens.
   for (const forbiddenArgs of [
     { op: 'mint', name: 'rogue' },
@@ -366,6 +472,17 @@ try {
     assert.equal(cliList.status, 0, cliList.stderr);
     assert.equal(JSON.parse(cliList.stdout.trim()).tokens.length, 1);
 
+    // CLI rename: positional, --name, --id, and --clear.
+    const cliRen1 = await cli('rename', 'cli-runner', 'cli-renamed', '--json');
+    assert.equal(cliRen1.status, 0, cliRen1.stderr);
+    assert.equal(JSON.parse(cliRen1.stdout.trim()).name, 'cli-renamed');
+    const cliRenClear = await cli('rename', '--name', 'cli-renamed', '--clear', '--json');
+    assert.equal(cliRenClear.status, 0, cliRenClear.stderr);
+    assert.equal(JSON.parse(cliRenClear.stdout.trim()).name, null);
+    const cliRenById = await cli('rename', '--id', cliMinted.id.slice(0, 8), 'cli-runner', '--json');
+    assert.equal(cliRenById.status, 0, cliRenById.stderr);
+    assert.equal(JSON.parse(cliRenById.stdout.trim()).name, 'cli-runner');
+
     const cliExt = await cli('extend', 'cli-runner', '--json');
     assert.equal(cliExt.status, 0, cliExt.stderr);
     assert.equal(JSON.parse(cliExt.stdout.trim()).name, 'cli-runner');
@@ -392,8 +509,8 @@ try {
     assert.equal(cliRev.status, 0, cliRev.stderr);
     assert.equal(JSON.parse(cliRev.stdout.trim()).revoked, 1);
 
-    // --token-only is strictly rejected on list, extend and revoke.
-    for (const badArgs of [['list', '--token-only'], ['extend', 'cli-runner', '--token-only'], ['revoke', 'cli-runner', '--token-only'], ['revoke', '--all', '--token-only']]) {
+    // --token-only is strictly rejected on list, rename, extend and revoke.
+    for (const badArgs of [['list', '--token-only'], ['rename', 'cli-runner', 'x', '--token-only'], ['extend', 'cli-runner', '--token-only'], ['revoke', 'cli-runner', '--token-only'], ['revoke', '--all', '--token-only']]) {
       const badRun = await cli(...badArgs);
       assert.notEqual(badRun.status, 0, `expected --token-only to fail for ${badArgs.join(' ')}`);
       assert.match(badRun.stderr, /--token-only|takes only/);

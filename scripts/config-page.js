@@ -162,14 +162,14 @@ const aioboxConnectStrip = () => (aioboxInstalled()
   : `<aside class="aiobox-strip" aria-label="AIObox"><div class="aiobox-strip-body"><p class="aiobox-strip-eyebrow">${esc(AIOBOX_CONNECT.eyebrow)}</p><p class="aiobox-strip-head">${esc(AIOBOX_CONNECT.headline)}</p><p class="aiobox-strip-line">${esc(AIOBOX_CONNECT.line)}</p></div><a class="btnlink primary" href="${esc(AIOBOX_CONNECT.url)}" target="_blank" rel="noopener noreferrer">${esc(AIOBOX_PANEL.cta)} ↗</a></aside>`);
 
 const legacyNameHint = (hasApply = true) => (otherAppliedKeys() ? `<p class="helptext legacy-hint">Your config may still have entries named ${otherAppliedKeys()}; delete them.${hasApply ? ' Apply does this for you.' : ''}</p>` : '');
-// The guide's public address lives here once; the four labels are the ones its section 0 reads (docs/plan/done/web-chat-client.md).
-export const GUIDE_URL = 'https://akimcp.top/guide/mcp-http/v1.md';
-export const tempTokenKickoff = ({ mcpUrl, token, expires }) => [
-  'I own this AkiMCP server. Connect to MCP_URL using TOKEN by following the protocol spec at GUIDE, then wait for my task. When I say the work is done, revoke the token as section 4 of the spec describes: send DELETE to MCP_URL with the same Bearer.',
+// The guide's public address lives here once; the labels are the ones its section 0 reads (docs/plan/done/web-chat-client.md).
+export const GUIDE_URL = 'https://akimcp.top/guide/mcp-http.md';
+export const tempTokenKickoff = ({ mcpUrl, token, name }) => [
+  `I own this AkiMCP server. Connect to MCP_URL using TOKEN by following GUIDE, then wait for my task. When I say the work is done, revoke the token and remove any saved state/helper files as section 4 describes (DELETE MCP_URL, or ${IDENTITY.prefix}temp_token op="revoke_self" for POST-only clients).`,
   `GUIDE: ${GUIDE_URL}`,
   `MCP_URL: ${mcpUrl}`,
   `TOKEN: ${token}`,
-  `EXPIRES: ${new Date(expires).toISOString()}`,
+  ...(name ? [`NAME: ${name}`] : []),
 ].join('\n');
 // The Postman and Cursor config files take the same HTTP+Bearer entry.
 const httpBearerJson = (url, token) => JSON.stringify({ mcpServers: { [IDENTITY.key]: httpBearerEntry(url, token) } });
@@ -434,7 +434,7 @@ ${secretField('Access token', accessToken)}
   <div class="acts"><input type="text" id="tempName" placeholder="Optional name (e.g. aistudio-p60, postman)" maxlength="48" aria-label="Temporary token name"${origin ? '' : ' disabled'} style="max-width:280px"><button type="button" class="primary" data-act="mintTemp"${origin ? '' : ' disabled'}>Mint temp token &amp; copy kickoff</button><span class="msg" id="msgTemp"></span></div>
   ${origin ? '' : noOriginNotice('so the web chat can reach this computer')}
   <textarea id="tempKickoff" class="mono" rows="6" readonly hidden style="width:100%"></textarea>
-  <p class="helptext" id="tempKickoffNote" hidden>Shown once: copy it now. After a reload only the row below remains, not the token.</p>
+  <p class="helptext" id="tempKickoffNote" hidden>You can also rename or re-copy the kickoff or raw token from any live row below until it is revoked, expires, or AkiMCP restarts.</p>
   <div id="tempList"></div>
   <div class="acts"><button type="button" data-act="revokeAllTemp" id="revokeAllTemp" hidden>Revoke all temporary tokens</button></div>
 </div>

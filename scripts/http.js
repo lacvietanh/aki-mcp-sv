@@ -48,7 +48,12 @@ async function sendFile(res, file) {
   }
 }
 
-export async function serveStatic(res, urlPath, aliases = {}) {
+export const STATIC_ALIASES = {
+  '/favicon.ico': '/favicon/favicon.ico',
+  '/guide/mcp-http/v1.md': '/guide/mcp-http.md',
+};
+
+export async function serveStatic(res, urlPath, aliases = STATIC_ALIASES) {
   const rel = normalize(aliases[urlPath] || urlPath).replace(/^([/\\.]+)/, '');
   const file = join(PUBLIC_DIR, rel);
   if (!file.startsWith(PUBLIC_DIR + sep)) return false;

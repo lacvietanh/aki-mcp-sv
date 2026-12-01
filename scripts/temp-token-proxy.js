@@ -29,10 +29,25 @@ export async function callPanelTempApi(method, apiPath, body) {
   return data;
 }
 
-export async function runTempTokenOp({ op, name, id, target, all, mode = 'in-process', getOrigin, by = 'via MCP tool' }) {
+export async function runTempTokenOp({ op, name, newName, id, target, all, mode = 'in-process', getOrigin, by = 'via MCP tool' }) {
   if (mode === 'proxy') {
     if (op === 'list') return callPanelTempApi('GET', '/api/temp-tokens');
     if (op === 'mint') return callPanelTempApi('POST', '/api/temp-token', name !== undefined ? { name } : {});
+    if (op === 'rename') {
+      return callPanelTempApi('POST', '/api/temp-token/rename', {
+        ...(id !== undefined ? { id } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(target !== undefined ? { target } : {}),
+        newName: newName ?? null,
+      });
+    }
+    if (op === 'reveal') {
+      return callPanelTempApi('POST', '/api/temp-token/reveal', {
+        ...(id !== undefined ? { id } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(target !== undefined ? { target } : {}),
+      });
+    }
     if (op === 'extend') {
       return callPanelTempApi('POST', '/api/temp-token/extend', {
         ...(id !== undefined ? { id } : {}),
@@ -52,12 +67,12 @@ export async function runTempTokenOp({ op, name, id, target, all, mode = 'in-pro
   }
 
   const [
-    { mintTempToken, listTempTokens, extendTempToken, revokeTempTokenTarget, TEMP_EXTEND_MS },
+    { mintTempToken, listTempTokens, renameTempToken, getTempTokenSecret, extendTempToken, revokeTempTokenTarget, TEMP_EXTEND_MS },
     { tempTokenKickoff, GUIDE_URL },
   ] = await Promise.all([import('./oauth.js'), import('./config-page.js')]);
 
   if (op === 'list') {
-    return { tokens: listTempTokens(), extendMinutes: TEMP_EXTEND_MS / 60_000 };
+    return { tokens: listTempTokens(), extendMinutes: TEMP_EXTEND_MS / 60_000, supportsRename: true, supportsReveal: true };
   }
   if (op === 'mint') {
     const origin = getOrigin?.() ?? readLock()?.origin ?? process.env.PUBLIC_ORIGIN ?? null;
@@ -69,7 +84,30 @@ export async function runTempTokenOp({ op, name, id, target, all, mode = 'in-pro
       ...minted,
       mcpUrl,
       guideUrl: GUIDE_URL,
-      kickoff: tempTokenKickoff({ mcpUrl, token: minted.token, expires: minted.expires }),
+      kickoff: tempTokenKickoff({ mcpUrl, token: minted.token, name: minted.name }),
+    };
+  }
+  if (op === 'rename') {
+    const renamed = renameTempToken({ id, name, target, newName, by });
+    if (!renamed) throw new Error('no live temporary token to rename: refresh the list');
+    return {
+      ok: true,
+      ...renamed,
+      message: renamed.name ? `renamed to "${renamed.name}"` : 'cleared token name',
+    };
+  }
+  if (op === 'reveal') {
+    const origin = getOrigin?.() ?? readLock()?.origin ?? process.env.PUBLIC_ORIGIN ?? null;
+    if (!origin) throw new Error('a web chat needs a public address: set one up in section 0 first');
+    const found = getTempTokenSecret({ id, name, target });
+    if (!found) throw new Error('no live temporary token to copy: refresh the list');
+    const mcpUrl = `${origin}/mcp`;
+    return {
+      ok: true,
+      ...found,
+      mcpUrl,
+      guideUrl: GUIDE_URL,
+      kickoff: tempTokenKickoff({ mcpUrl, token: found.token, name: found.name }),
     };
   }
   if (op === 'extend') {

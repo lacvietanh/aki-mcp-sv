@@ -99,7 +99,7 @@ const removedCb = await ROUTES['POST /api/oauth-callbacks/remove']({ match: 'exa
 assert.deepEqual(Object.keys(removedCb).sort(), ['message', 'ok']);
 assert.equal(removedCb.ok, true);
 
-// HTTP-level 400 ({ error }, including wrong { url } body) and 403 (bad x-panel-token) gates for /api/oauth-callbacks*.
+// HTTP-level 400 ({ error }, including wrong { url } body), 403 (bad x-panel-token), and Cache-Control: no-store gates for /api/oauth-callbacks* and /api/temp-token*.
 const cbPanelToken = 'contract-panel-token';
 const cbPanel = startPanel({ port: 0, token: cbPanelToken, origin: 'https://host.example', ingress: 'funnel', client: { clientId: 'c', clientSecret: 's' }, passphrase: 'p', updateInfo: { mcp: {}, rule: {} } });
 if (!cbPanel.listening) await once(cbPanel, 'listening');
@@ -110,11 +110,72 @@ try {
     assert.equal(badBody.status, 400, `${route} rejects legacy { url } body with 400`);
     assert.equal(typeof (await badBody.json()).error, 'string');
   }
-  for (const [method, route] of [['GET', '/api/oauth-callbacks'], ['POST', '/api/oauth-callbacks/add'], ['POST', '/api/oauth-callbacks/remove']]) {
+  for (const [method, route] of [
+    ['GET', '/api/oauth-callbacks'],
+    ['POST', '/api/oauth-callbacks/add'],
+    ['POST', '/api/oauth-callbacks/remove'],
+    ['GET', '/api/temp-tokens'],
+    ['POST', '/api/temp-token'],
+    ['POST', '/api/temp-token/rename'],
+    ['POST', '/api/temp-token/reveal'],
+    ['POST', '/api/temp-token/extend'],
+    ['POST', '/api/temp-token/revoke'],
+  ]) {
     const badTok = await fetch(cbBase + route, { method, headers: { 'Content-Type': 'application/json', 'x-panel-token': 'wrong' }, body: method === 'POST' ? JSON.stringify({ match: 'exact', value: 'https://contract-ai.example/oauth/cb' }) : undefined });
     assert.equal(badTok.status, 403, `${route} requires x-panel-token`);
     assert.equal(typeof (await badTok.json()).error, 'string');
   }
+
+  // /api/temp-token* wire shape frozen for AIObox (4.4.0+): secret-free list, rename, reveal (no-store), extend, revoke.
+  const panelJson = async (method, route, body) => {
+    const res = await fetch(cbBase + route, {
+      method,
+      headers: { 'x-panel-token': cbPanelToken, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, cacheControl: res.headers.get('cache-control'), data: await res.json() };
+  };
+  const accessHttp = await panelJson('GET', '/api/access-token');
+  assert.equal(accessHttp.status, 200);
+  assert.equal(accessHttp.cacheControl, 'no-store');
+
+  const mintRes = await panelJson('POST', '/api/temp-token', { name: 'contract-chat' });
+  assert.equal(mintRes.status, 200);
+  assert.equal(mintRes.cacheControl, 'no-store');
+  assert.deepEqual(Object.keys(mintRes.data).sort(), ['expires', 'guideUrl', 'id', 'kickoff', 'mcpUrl', 'name', 'ok', 'token']);
+  assert.equal(mintRes.data.ok, true);
+  assert.equal(mintRes.data.name, 'contract-chat');
+
+  const listRes = await panelJson('GET', '/api/temp-tokens');
+  assert.equal(listRes.status, 200);
+  assert.deepEqual(Object.keys(listRes.data).sort(), ['extendMinutes', 'supportsRename', 'supportsReveal', 'tokens']);
+  assert.equal(listRes.data.supportsRename, true);
+  assert.equal(listRes.data.supportsReveal, true);
+  assert.equal(listRes.data.tokens.length, 1);
+  assert.deepEqual(Object.keys(listRes.data.tokens[0]).sort(), ['created', 'expires', 'id', 'lastAddress', 'lastAgent', 'lastSeen', 'name']);
+
+  const renameRes = await panelJson('POST', '/api/temp-token/rename', { id: mintRes.data.id, newName: 'contract-chat-2' });
+  assert.equal(renameRes.status, 200);
+  assert.deepEqual(Object.keys(renameRes.data).sort(), ['expires', 'id', 'message', 'name', 'ok']);
+  assert.equal(renameRes.data.name, 'contract-chat-2');
+
+  const revealRes = await panelJson('POST', '/api/temp-token/reveal', { id: mintRes.data.id });
+  assert.equal(revealRes.status, 200);
+  assert.equal(revealRes.cacheControl, 'no-store');
+  assert.deepEqual(Object.keys(revealRes.data).sort(), ['expires', 'guideUrl', 'id', 'kickoff', 'mcpUrl', 'name', 'ok', 'token']);
+  assert.equal(revealRes.data.token, mintRes.data.token);
+  assert.equal(revealRes.data.name, 'contract-chat-2');
+  assert.ok(revealRes.data.kickoff.includes('NAME: contract-chat-2'));
+  assert.ok(!revealRes.data.kickoff.includes('EXPIRES:'));
+
+  const extRes = await panelJson('POST', '/api/temp-token/extend', { id: mintRes.data.id });
+  assert.equal(extRes.status, 200);
+  assert.deepEqual(Object.keys(extRes.data).sort(), ['expires', 'id', 'message', 'name', 'ok']);
+
+  const revRes = await panelJson('POST', '/api/temp-token/revoke', { id: mintRes.data.id });
+  assert.equal(revRes.status, 200);
+  assert.equal(revRes.data.ok, true);
+  assert.equal(revRes.data.revoked, 1);
 } finally {
   cbPanel.close();
   await once(cbPanel, 'close');

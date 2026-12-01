@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// `akimcp temp-token <list|mint|extend|revoke>`: local CLI client for the running gateway's loopback panel API.
+// `akimcp temp-token <list|mint|rename|extend|revoke>`: local CLI client for the running gateway's loopback panel API.
 import { runTempTokenOp } from './temp-token-proxy.js';
 
 const HELP_TEXT = `Usage:
   akimcp temp-token list [--json]
   akimcp temp-token mint [<name> | --name <name>] [--json | --token-only]
+  akimcp temp-token rename (<name|id> | --name <name> | --id <id>) (<new-name> | --clear) [--json]
   akimcp temp-token extend (<name|id> | --name <name> | --id <id>) [--json]
   akimcp temp-token revoke (<name|id> | --name <name> | --id <id> | --all) [--json]
 
 Options:
-  --name <name>    Temporary token name (optional on mint, or target selector on extend/revoke)
-  --id <id>        Temporary token id or >=8-char hex prefix (for extend/revoke)
+  --name <name>    Temporary token name (optional on mint, or target selector on rename/extend/revoke)
+  --id <id>        Temporary token id or >=8-char hex prefix (for rename/extend/revoke)
+  --clear          Clear the temporary token name on rename
   --all            Revoke all active temporary tokens
   --token-only     Print only the raw 64-hex bearer token on mint
   --json           Print single-line JSON response
@@ -24,6 +26,7 @@ function parseArgs(argv) {
   let json = false;
   let tokenOnly = false;
   let all = false;
+  let clear = false;
   let name;
   let id;
   let help = false;
@@ -39,6 +42,8 @@ function parseArgs(argv) {
       tokenOnly = true;
     } else if (arg === '--all') {
       all = true;
+    } else if (arg === '--clear') {
+      clear = true;
     } else if (arg === '--name') {
       if (i + 1 >= rest.length) throw new Error('--name requires a value');
       name = rest[++i];
@@ -55,18 +60,24 @@ function parseArgs(argv) {
       positionals.push(arg);
     }
   }
-  return { help, json, tokenOnly, all, name, id, positionals };
+  return { help, json, tokenOnly, all, clear, name, id, positionals };
 }
 
 async function main() {
-  const { help, json, tokenOnly, all, name, id, positionals } = parseArgs(process.argv.slice(2));
-  const [action, posTarget, extraPos] = positionals;
+  const { help, json, tokenOnly, all, clear, name, id, positionals } = parseArgs(process.argv.slice(2));
+  const [action, posTarget, extraPos, tooMany] = positionals;
   if (help || !action) {
     console.log(HELP_TEXT);
     process.exit(0);
   }
-  if (extraPos !== undefined) {
+  if (tooMany !== undefined) {
+    throw new Error(`unexpected argument "${tooMany}"`);
+  }
+  if (action !== 'rename' && extraPos !== undefined) {
     throw new Error(`unexpected argument "${extraPos}"`);
+  }
+  if (action !== 'rename' && clear) {
+    throw new Error(`\`akimcp temp-token ${action}\` does not take --clear`);
   }
 
   if (action === 'list') {
@@ -104,6 +115,28 @@ async function main() {
     return;
   }
 
+  if (action === 'rename') {
+    if (all || tokenOnly) throw new Error('`akimcp temp-token rename` does not take --all or --token-only');
+    let target;
+    let newName;
+    if (name !== undefined || id !== undefined) {
+      if (extraPos !== undefined) throw new Error(`unexpected argument "${extraPos}"`);
+      if (clear && posTarget !== undefined) throw new Error('specify either a new name or --clear, not both');
+      if (!clear && posTarget === undefined) throw new Error('specify a new name or --clear');
+      newName = clear ? null : posTarget;
+    } else {
+      if (posTarget === undefined) throw new Error('specify a token name or id to rename');
+      if (clear && extraPos !== undefined) throw new Error('specify either a new name or --clear, not both');
+      if (!clear && extraPos === undefined) throw new Error('specify a new name or --clear');
+      target = posTarget;
+      newName = clear ? null : extraPos;
+    }
+    const data = await runTempTokenOp({ op: 'rename', name, id, target, newName, mode: 'proxy' });
+    if (json) console.log(JSON.stringify(data));
+    else console.log(`${data.message}: ${data.id.slice(0, 12)}${data.name ? ` (${data.name})` : ''}`);
+    return;
+  }
+
   if (action === 'extend') {
     if (all || tokenOnly) throw new Error('`akimcp temp-token extend` does not take --all or --token-only');
     if (posTarget !== undefined && (name !== undefined || id !== undefined)) {
@@ -129,7 +162,7 @@ async function main() {
     return;
   }
 
-  throw new Error(`unknown temp-token subcommand "${action}" (expected: list, mint, extend, revoke)`);
+  throw new Error(`unknown temp-token subcommand "${action}" (expected: list, mint, rename, extend, revoke)`);
 }
 
 try {

@@ -53,7 +53,7 @@ const RETIRED_TOKEN_LIMIT = 16;
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 const retiredTokens = loadRetiredTokens();
 // Memory only, by decision: a restart ends every temp token, and tokens.json (its shape is pinned by the AIObox contract) never holds one.
-const tempTokens = new Map(); // sha256 -> { name, created, expires, revoked, lastAddress, lastAgent, lastSeen }
+const tempTokens = new Map(); // sha256 -> { token, name, created, expires, revoked, lastAddress, lastAgent, lastSeen }
 
 function loadRetiredTokens() {
   try {
@@ -627,10 +627,17 @@ export function normalizeTempTokenName(raw) {
 const tempLabel = (hash, entry) => `${hash.slice(0, 8)}${entry?.name ? ` name=${JSON.stringify(entry.name)}` : ''}`;
 const isLiveTempEntry = (entry, now) => Boolean(entry && !entry.revoked && entry.expires >= now);
 
-/** The plain token is returned once and never stored; a temp token has no refresh grant and no client. */
+function scrubExpiredTempTokens(now) {
+  for (const entry of tempTokens.values()) {
+    if (entry.expires < now && entry.token !== null) entry.token = null;
+  }
+}
+
+/** Live temp tokens hold their plain token in RAM only (scrubbed on revoke/expiry/hard-roll, never written to disk); no refresh grant and no client. */
 export function mintTempToken({ name } = {}) {
   const normalizedName = normalizeTempTokenName(name);
   const now = Date.now();
+  scrubExpiredTempTokens(now);
   for (const [hash, entry] of tempTokens) if (entry.expires + TEMP_TTL_MS < now) tempTokens.delete(hash);
   if (tempTokens.size > 256) {
     for (const [hash, entry] of tempTokens) if (entry.revoked) tempTokens.delete(hash);
@@ -648,7 +655,7 @@ export function mintTempToken({ name } = {}) {
   const token = randomBytes(32).toString('hex');
   const hash = tokenHash(token);
   const expires = now + TEMP_TTL_MS;
-  const record = { name: normalizedName, created: now, expires, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
+  const record = { token, name: normalizedName, created: now, expires, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
   tempTokens.set(hash, record);
   logSecurity(`temp token ${tempLabel(hash, record)} minted, lives until ${new Date(expires).toISOString()}`);
   return { id: hash, name: normalizedName, token, expires };
@@ -656,6 +663,7 @@ export function mintTempToken({ name } = {}) {
 
 function endTempToken(hash, by) {
   const entry = tempTokens.get(hash);
+  if (entry && entry.token !== null) entry.token = null;
   if (!entry || entry.revoked) return false;
   entry.revoked = true;
   logSecurity(`temp token ${tempLabel(hash, entry)} revoked ${by}`);
@@ -667,9 +675,10 @@ export function revokeTempToken(authHeader) {
   return authHeader?.startsWith('Bearer ') === true && endTempToken(tokenHash(authHeader.slice(7)), 'by its holder');
 }
 
-/** Panel view: the id is the stored hash, which cannot authorize anything. */
+/** Panel view: the id is the stored hash, which cannot authorize anything; never returns plaintext tokens. */
 export function listTempTokens() {
   const now = Date.now();
+  scrubExpiredTempTokens(now);
   return [...tempTokens]
     .filter(([, entry]) => isLiveTempEntry(entry, now))
     .map(([id, { name, created, expires, lastAddress, lastAgent, lastSeen }]) => ({
@@ -681,6 +690,39 @@ export function listTempTokens() {
       lastAgent,
       lastSeen,
     }));
+}
+
+export function renameTempToken({ id, name, target, newName, by = 'from the panel' } = {}) {
+  if (newName === undefined) throw new Error('newName is required (pass "" or null to clear)');
+  const normalized = normalizeTempTokenName(newName);
+  const now = Date.now();
+  scrubExpiredTempTokens(now);
+  const resolvedId = resolveTempTokenId({ id, name, target });
+  if (!resolvedId) return null;
+  const entry = tempTokens.get(resolvedId);
+  if (!isLiveTempEntry(entry, now)) return null;
+  if (normalized !== null) {
+    const lower = normalized.toLowerCase();
+    for (const [hash, other] of tempTokens) {
+      if (hash !== resolvedId && isLiveTempEntry(other, now) && other.name && other.name.toLowerCase() === lower) {
+        throw new Error(`a live temporary token named "${normalized}" already exists; pick another name or revoke it first`);
+      }
+    }
+  }
+  const prev = entry.name;
+  entry.name = normalized;
+  logSecurity(`temp token ${resolvedId.slice(0, 8)} renamed ${prev ? JSON.stringify(prev) : '(unnamed)'} -> ${normalized ? JSON.stringify(normalized) : '(unnamed)'} ${by}`);
+  return { id: resolvedId, name: entry.name, expires: entry.expires };
+}
+
+export function getTempTokenSecret({ id, name, target } = {}) {
+  const now = Date.now();
+  scrubExpiredTempTokens(now);
+  const resolvedId = resolveTempTokenId({ id, name, target });
+  if (!resolvedId) return null;
+  const entry = tempTokens.get(resolvedId);
+  if (!isLiveTempEntry(entry, now) || !entry.token) return null;
+  return { id: resolvedId, name: entry.name ?? null, token: entry.token, expires: entry.expires };
 }
 
 export function resolveTempTokenId({ id, name, target } = {}) {
@@ -808,8 +850,10 @@ export function bearerPrincipal(authHeader) {
   const hash = tokenHash(token);
   const temp = tempTokens.get(hash);
   if (temp) {
+    const live = isLiveTempEntry(temp, Date.now());
+    if (!live && temp.token !== null) temp.token = null;
     return {
-      status: !temp.revoked && temp.expires >= Date.now() ? 'valid' : 'retired',
+      status: live ? 'valid' : 'retired',
       kind: 'temp',
       id: hash,
       name: temp.name ?? null,
