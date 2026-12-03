@@ -29,7 +29,7 @@ export async function callPanelTempApi(method, apiPath, body) {
   return data;
 }
 
-export async function runTempTokenOp({ op, name, newName, id, target, all, mode = 'in-process', getOrigin, by = 'via MCP tool' }) {
+export async function runTempTokenOp({ op, name, newName, id, target, all, minutes, mode = 'in-process', getOrigin, by = 'via MCP tool' }) {
   if (mode === 'proxy') {
     if (op === 'list') return callPanelTempApi('GET', '/api/temp-tokens');
     if (op === 'mint') return callPanelTempApi('POST', '/api/temp-token', name !== undefined ? { name } : {});
@@ -53,6 +53,7 @@ export async function runTempTokenOp({ op, name, newName, id, target, all, mode 
         ...(id !== undefined ? { id } : {}),
         ...(name !== undefined ? { name } : {}),
         ...(target !== undefined ? { target } : {}),
+        ...(minutes !== undefined ? { minutes } : {}),
       });
     }
     if (op === 'revoke') {
@@ -111,12 +112,12 @@ export async function runTempTokenOp({ op, name, newName, id, target, all, mode 
     };
   }
   if (op === 'extend') {
-    const extended = extendTempToken({ id, name, target, by });
-    if (!extended) throw new Error('no live temporary token to extend: refresh the list');
+    const { minutes: added, ...extended } = extendTempToken({ id, name, target, minutes, by }) ?? {};
+    if (!extended.id) throw new Error('no live temporary token to extend: refresh the list');
     return {
       ok: true,
       ...extended,
-      message: `extended by ${TEMP_EXTEND_MS / 60_000} min`,
+      message: `extended by ${added} min`,
     };
   }
   if (op === 'revoke') {

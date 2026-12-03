@@ -152,7 +152,8 @@ try {
   assert.equal(listRes.data.supportsRename, true);
   assert.equal(listRes.data.supportsReveal, true);
   assert.equal(listRes.data.tokens.length, 1);
-  assert.deepEqual(Object.keys(listRes.data.tokens[0]).sort(), ['created', 'expires', 'id', 'lastAddress', 'lastAgent', 'lastSeen', 'name']);
+  assert.deepEqual(Object.keys(listRes.data.tokens[0]).sort(), ['created', 'expires', 'extendMaxMs', 'id', 'lastAddress', 'lastAgent', 'lastSeen', 'name']);
+  assert.ok(Number.isInteger(listRes.data.tokens[0].extendMaxMs) && listRes.data.tokens[0].extendMaxMs > 0, 'extendMaxMs is the room left under the 7-day cap, in ms');
 
   const renameRes = await panelJson('POST', '/api/temp-token/rename', { id: mintRes.data.id, newName: 'contract-chat-2' });
   assert.equal(renameRes.status, 200);
@@ -171,6 +172,15 @@ try {
   const extRes = await panelJson('POST', '/api/temp-token/extend', { id: mintRes.data.id });
   assert.equal(extRes.status, 200);
   assert.deepEqual(Object.keys(extRes.data).sort(), ['expires', 'id', 'message', 'name', 'ok']);
+  assert.equal(extRes.data.message, 'extended by 30 min', 'no minutes: the 30 min step');
+  const extByRes = await panelJson('POST', '/api/temp-token/extend', { id: mintRes.data.id, minutes: 60 });
+  assert.equal(extByRes.status, 200);
+  assert.deepEqual(Object.keys(extByRes.data).sort(), ['expires', 'id', 'message', 'name', 'ok']);
+  assert.equal(extByRes.data.expires, extRes.data.expires + 60 * 60_000);
+  assert.equal(extByRes.data.message, 'extended by 60 min');
+  const extBadRes = await panelJson('POST', '/api/temp-token/extend', { id: mintRes.data.id, minutes: 0 });
+  assert.equal(extBadRes.status, 400);
+  assert.match(extBadRes.data.error, /positive whole number/);
 
   const revRes = await panelJson('POST', '/api/temp-token/revoke', { id: mintRes.data.id });
   assert.equal(revRes.status, 200);

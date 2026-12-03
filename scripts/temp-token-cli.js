@@ -6,13 +6,14 @@ const HELP_TEXT = `Usage:
   akimcp temp-token list [--json]
   akimcp temp-token mint [<name> | --name <name>] [--json | --token-only]
   akimcp temp-token rename (<name|id> | --name <name> | --id <id>) (<new-name> | --clear) [--json]
-  akimcp temp-token extend (<name|id> | --name <name> | --id <id>) [--json]
+  akimcp temp-token extend (<name|id> | --name <name> | --id <id>) [--minutes <n>] [--json]
   akimcp temp-token revoke (<name|id> | --name <name> | --id <id> | --all) [--json]
 
 Options:
   --name <name>    Temporary token name (optional on mint, or target selector on rename/extend/revoke)
   --id <id>        Temporary token id or >=8-char hex prefix (for rename/extend/revoke)
   --clear          Clear the temporary token name on rename
+  --minutes <n>    Minutes to add on extend (default 30; the token may not end later than 7 days from now)
   --all            Revoke all active temporary tokens
   --token-only     Print only the raw 64-hex bearer token on mint
   --json           Print single-line JSON response
@@ -27,6 +28,7 @@ function parseArgs(argv) {
   let tokenOnly = false;
   let all = false;
   let clear = false;
+  let minutes;
   let name;
   let id;
   let help = false;
@@ -44,6 +46,11 @@ function parseArgs(argv) {
       all = true;
     } else if (arg === '--clear') {
       clear = true;
+    } else if (arg === '--minutes' || arg.startsWith('--minutes=')) {
+      const raw = arg === '--minutes' ? rest[++i] : arg.slice('--minutes='.length);
+      if (raw === undefined) throw new Error('--minutes requires a value');
+      if (!/^[1-9]\d*$/.test(raw)) throw new Error('--minutes must be a positive whole number');
+      minutes = Number(raw);
     } else if (arg === '--name') {
       if (i + 1 >= rest.length) throw new Error('--name requires a value');
       name = rest[++i];
@@ -60,11 +67,11 @@ function parseArgs(argv) {
       positionals.push(arg);
     }
   }
-  return { help, json, tokenOnly, all, clear, name, id, positionals };
+  return { help, json, tokenOnly, all, clear, minutes, name, id, positionals };
 }
 
 async function main() {
-  const { help, json, tokenOnly, all, clear, name, id, positionals } = parseArgs(process.argv.slice(2));
+  const { help, json, tokenOnly, all, clear, minutes, name, id, positionals } = parseArgs(process.argv.slice(2));
   const [action, posTarget, extraPos, tooMany] = positionals;
   if (help || !action) {
     console.log(HELP_TEXT);
@@ -78,6 +85,9 @@ async function main() {
   }
   if (action !== 'rename' && clear) {
     throw new Error(`\`akimcp temp-token ${action}\` does not take --clear`);
+  }
+  if (action !== 'extend' && minutes !== undefined) {
+    throw new Error(`\`akimcp temp-token ${action}\` does not take --minutes`);
   }
 
   if (action === 'list') {
@@ -145,7 +155,7 @@ async function main() {
     if (posTarget === undefined && name === undefined && id === undefined) {
       throw new Error('specify a token name or id to extend');
     }
-    const data = await runTempTokenOp({ op: 'extend', name, id, target: posTarget, mode: 'proxy' });
+    const data = await runTempTokenOp({ op: 'extend', name, id, target: posTarget, minutes, mode: 'proxy' });
     if (json) console.log(JSON.stringify(data));
     else console.log(`${data.message}: ${data.id.slice(0, 12)}${data.name ? ` (${data.name})` : ''} -> ${new Date(data.expires).toISOString()}`);
     return;

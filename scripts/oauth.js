@@ -689,6 +689,7 @@ export function listTempTokens() {
       lastAddress,
       lastAgent,
       lastSeen,
+      extendMaxMs: Math.max(0, now + MAX_TEMP_EXTEND_HORIZON_MS - expires),
     }));
 }
 
@@ -780,19 +781,26 @@ export function resolveTempTokenId({ id, name, target } = {}) {
   return null;
 }
 
-/** Only a live token is extended: an expired or revoked one stays dead. Throws if extending would exceed 7 days from now. */
-export function extendTempToken({ id, name, target, by = 'from the panel' } = {}) {
+const tempExtendMs = (minutes) => {
+  if (minutes === undefined || minutes === null) return TEMP_EXTEND_MS;
+  if (!Number.isInteger(minutes) || minutes < 1) throw new Error('minutes must be a positive whole number');
+  return minutes * 60_000;
+};
+
+/** Only a live token is extended, by `minutes` (default `TEMP_EXTEND_MS`): an expired or revoked one stays dead. Throws if the new end would pass 7 days from now. */
+export function extendTempToken({ id, name, target, minutes, by = 'from the panel' } = {}) {
+  const addMs = tempExtendMs(minutes);
   const resolvedId = resolveTempTokenId({ id, name, target });
   if (!resolvedId) return null;
   const entry = tempTokens.get(resolvedId);
   const now = Date.now();
   if (!isLiveTempEntry(entry, now)) return null;
-  if (entry.expires + TEMP_EXTEND_MS > now + MAX_TEMP_EXTEND_HORIZON_MS) {
+  if (entry.expires + addMs > now + MAX_TEMP_EXTEND_HORIZON_MS) {
     throw new Error('cannot extend temporary token beyond 7 days from now');
   }
-  entry.expires += TEMP_EXTEND_MS;
-  logSecurity(`temp token ${tempLabel(resolvedId, entry)} extended ${by}, lives until ${new Date(entry.expires).toISOString()}`);
-  return { id: resolvedId, name: entry.name ?? null, expires: entry.expires };
+  entry.expires += addMs;
+  logSecurity(`temp token ${tempLabel(resolvedId, entry)} extended by ${addMs / 60_000} min ${by}, lives until ${new Date(entry.expires).toISOString()}`);
+  return { id: resolvedId, name: entry.name ?? null, expires: entry.expires, minutes: addMs / 60_000 };
 }
 
 export const extendTempTokenById = (id) => Boolean(extendTempToken({ id }));

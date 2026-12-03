@@ -489,7 +489,7 @@ export const ROUTES = {
   'GET /api/temp-tokens': async () => runTempTokenOp({ op: 'list', mode: 'in-process' }),
   'POST /api/temp-token/rename': async (body) => runTempTokenOp({ op: 'rename', id: body?.id, name: body?.name, target: body?.target, newName: body?.newName, by: 'from the panel', mode: 'in-process' }),
   'POST /api/temp-token/reveal': async (body, ctx) => runTempTokenOp({ op: 'reveal', id: body?.id, name: body?.name, target: body?.target, mode: 'in-process', getOrigin: () => ctx.origin ?? null }),
-  'POST /api/temp-token/extend': async (body) => runTempTokenOp({ op: 'extend', id: body?.id, name: body?.name, target: body?.target, by: 'from the panel', mode: 'in-process' }),
+  'POST /api/temp-token/extend': async (body) => runTempTokenOp({ op: 'extend', id: body?.id, name: body?.name, target: body?.target, minutes: body?.minutes, by: 'from the panel', mode: 'in-process' }),
   'POST /api/temp-token/revoke': async (body) => runTempTokenOp({ op: 'revoke', id: body?.id, name: body?.name, target: body?.target, all: body?.all === true, by: 'from the panel', mode: 'in-process' }),
   // Only roll === true rolls: a removed client still holds the shared token, so cutting it rolls it for every Bearer holder. AIObox calls this (docs/plan/done/IMPORTANT-akimcp-aiobox-contract.md).
   'POST /api/clients/remove': async (body) => {

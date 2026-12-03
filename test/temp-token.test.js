@@ -97,6 +97,32 @@ try {
   assert.equal((await ROUTES['POST /api/temp-token/extend']({ id: extendId })).message, 'extended by 30 min');
   assert.equal(listTempTokens()[0].expires, extendedOnce + 60 * 60_000);
 
+  // Extend by a chosen time: one call adds exactly `minutes` and writes one log line naming the new end; the list says how much room is left under the 7-day cap, and a refusal changes nothing.
+  const expiresBefore = listTempTokens()[0].expires;
+  const longer = await ROUTES['POST /api/temp-token/extend']({ id: extendId, minutes: 240 });
+  assert.deepEqual(Object.keys(longer).sort(), ['expires', 'id', 'message', 'name', 'ok']);
+  assert.equal(longer.expires, expiresBefore + 240 * 60_000);
+  assert.equal(longer.message, 'extended by 240 min');
+  const extendLines = readFileSync(path.join(dir, 'security.log'), 'utf8').split('\n').filter((line) => line.includes('extended by 240 min'));
+  assert.equal(extendLines.length, 1, 'one extension writes one log line');
+  assert.ok(extendLines[0].includes(`lives until ${new Date(longer.expires).toISOString()}`));
+
+  const capped = mintTempToken();
+  const frozenNow = realNow();
+  Date.now = () => frozenNow;
+  const room = listTempTokens().find((t) => t.id === capped.id).extendMaxMs;
+  assert.equal(room, frozenNow + 7 * 24 * 3600_000 - capped.expires, 'the list gives the room left under the 7-day cap');
+  for (const minutes of [0, -5, 1.5, '30', Number.NaN]) {
+    assert.throws(() => extendTempToken({ id: capped.id, minutes }), /positive whole number/, `minutes ${String(minutes)} is refused`);
+  }
+  const roomMinutes = Math.floor(room / 60_000);
+  assert.throws(() => extendTempToken({ id: capped.id, minutes: roomMinutes + 1 }), /cannot extend temporary token beyond 7 days/);
+  assert.equal(listTempTokens().find((t) => t.id === capped.id).expires, capped.expires, 'a refused extension changes nothing');
+  assert.equal(extendTempToken({ id: capped.id, minutes: roomMinutes }).expires, capped.expires + roomMinutes * 60_000);
+  assert.ok(listTempTokens().find((t) => t.id === capped.id).extendMaxMs < 60_000, 'at the cap no whole minute is left');
+  Date.now = realNow;
+  revokeTempTokenTarget({ id: capped.id });
+
   // Use is recorded through the public /mcp entry with the caller facts the callers list derives: address and user-agent.
   assert.deepEqual([listTempTokens()[0].lastAddress, listTempTokens()[0].lastAgent, listTempTokens()[0].lastSeen], [null, null, null], 'not used yet');
   const usedAt = Date.now();
@@ -486,6 +512,15 @@ try {
     const cliExt = await cli('extend', 'cli-runner', '--json');
     assert.equal(cliExt.status, 0, cliExt.stderr);
     assert.equal(JSON.parse(cliExt.stdout.trim()).name, 'cli-runner');
+
+    const cliExtBy = await cli('extend', 'cli-runner', '--minutes', '90', '--json');
+    assert.equal(cliExtBy.status, 0, cliExtBy.stderr);
+    assert.equal(JSON.parse(cliExtBy.stdout.trim()).message, 'extended by 90 min');
+    for (const badArgs of [['extend', 'cli-runner', '--minutes', '0'], ['extend', 'cli-runner', '--minutes=1.5'], ['extend', 'cli-runner', '--minutes'], ['list', '--minutes', '5']]) {
+      const badRun = await cli(...badArgs);
+      assert.notEqual(badRun.status, 0, `expected --minutes to fail for ${badArgs.join(' ')}`);
+      assert.match(badRun.stderr, /--minutes/);
+    }
 
     // Regression (a): CLI extend and revoke with full 64-hex id target (>48 chars).
     const cliExtFullHex = await cli('extend', cliMinted.id, '--json');
