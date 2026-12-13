@@ -489,11 +489,18 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
 
   if (action === 'stop') {
     const alive = taskAlive(task);
+    // Marked before the signal, so the exit handler records this exit as a stop (an agy run gets no silent-denial hint).
+    const marked = alive && task.status === 'running';
+    if (marked) {
+      task.status = 'stopped';
+      saveTask(task);
+    }
     const outcome = alive ? await stopVerified(task.pid) : { exited: true };
-    // Re-read: the exit handler may have saved exitCode/exitSignal during the wait. A process that outlived SIGKILL stays `running`, so stop can be tried again.
+    // Re-read: the exit handler may have saved exitCode/exitSignal during the wait. A process that outlived SIGKILL goes back to `running`, so stop can be tried again.
     const current = loadTasks()[taskId];
-    if (outcome.exited && current && (alive || current.status === 'running')) {
-      current.status = 'stopped';
+    const next = outcome.exited ? ((alive || current?.status === 'running') && 'stopped') : (marked && 'running');
+    if (current && next && current.status !== next) {
+      current.status = next;
       saveTask(current);
     }
     return {
