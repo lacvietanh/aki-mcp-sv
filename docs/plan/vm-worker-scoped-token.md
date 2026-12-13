@@ -2,6 +2,7 @@
 
 - **Status:** planned, not started · recorded 2026-12-13 (pinned note task-1797164670766 (c) and (d))
 - **Scope:** `scripts/oauth.js` (mint options), `scripts/gatekeeper.js` (`DELETE /mcp`), `scripts/system-mcp.js` (`aki__temp_token`), `scripts/panel.js` and `scripts/temp-token-cli.js` (mint form and flag), tests. No AIObox contract change.
+- **Tool names:** written with the default prefix `aki__`; a server with another prefix names them the same way after that prefix.
 - **Related:** [feat/security.md](../feat/security.md) (temporary tokens), [done/named-temp-token-external-api.md](done/named-temp-token-external-api.md), [../../public/guide/mcp-http.md](../../public/guide/mcp-http.md).
 
 ## 1. Problem
