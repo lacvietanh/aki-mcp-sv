@@ -2,7 +2,7 @@
 import './setup.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { once } from 'node:events';
 import os from 'node:os';
@@ -611,7 +611,74 @@ try {
     legacyPanel.close();
   }
 
-  console.log('PASS: temp tokens — named tokens, caps/uniqueness, caller principal isolation, CLI proxy, legacy 4.2.0 proxy, panel mint and revoke, guide MIME');
+  // Disk persistence (#27): live temp tokens survive an AkiMCP restart in 0600 temp-tokens.json, tokens.json stays untouched, expired/revoked entries scrub/prune on boot, and roots.js closes temp-tokens.json as a credential file.
+  {
+    const persistDir = mkdtempSync(path.join(os.tmpdir(), 'aki-temp-persist-test-'));
+    try {
+      const oauthUrl = new URL('../scripts/oauth.js', import.meta.url).href;
+      const rootsUrl = new URL('../scripts/roots.js', import.meta.url).href;
+      const runSub = (code) => new Promise((resolve, reject) => {
+        execFile(process.execPath, ['--input-type=module', '-e', code], {
+          env: { ...process.env, AKI_MCP_DATA_DIR: persistDir, GATEKEEPER_PORT: '0' },
+        }, (err, stdout, stderr) => {
+          if (err) reject(new Error(stderr || stdout || err.message));
+          else resolve(stdout.trim().split('\n').pop());
+        });
+      });
+
+      const mintedRaw = await runSub(`
+        const o = await import(${JSON.stringify(oauthUrl)});
+        const live = o.mintTempToken({ name: 'survive-restart' });
+        o.noteTempTokenUse('Bearer ' + live.token, '127.0.0.1', 'test-agent/1.0');
+        const dead = o.mintTempToken({ name: 'revoked-before-restart' });
+        o.revokeTempTokenById(dead.id);
+        console.log(JSON.stringify({ live, dead }));
+      `);
+      const { live, dead } = JSON.parse(mintedRaw);
+      const storeFile = path.join(persistDir, 'temp-tokens.json');
+      const mode = statSync(storeFile).mode & 0o777;
+      assert.equal(mode, 0o600, 'temp-tokens.json is written with 0600 permissions');
+      assert.equal(readFileSync(storeFile, 'utf8').includes(dead.token), false, 'revoked temp token secret is scrubbed from disk');
+      // Inject an expired-past-retention record + a freshly expired record with leaked plaintext to verify boot pruning & scrubbing.
+      const disk = JSON.parse(readFileSync(storeFile, 'utf8'));
+      const expiredFreshHash = 'a'.repeat(64);
+      const expiredOldHash = 'b'.repeat(64);
+      const nowMs = Date.now();
+      disk.tokens[expiredFreshHash] = { token: 'stale-secret', name: 'fresh-exp', created: nowMs - 5 * 3600_000, expires: nowMs - 1000, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
+      disk.tokens[expiredOldHash] = { token: 'old-secret', name: 'old-exp', created: nowMs - 12 * 3600_000, expires: nowMs - 6 * 3600_000, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
+      writeFileSync(storeFile, JSON.stringify(disk), { mode: 0o600 });
+
+      const afterRaw = await runSub(`
+        const o = await import(${JSON.stringify(oauthUrl)});
+        const r = await import(${JSON.stringify(rootsUrl)});
+        let blocked = false;
+        try { r.refuseCredentialArgs(['temp-tokens.json'], process.env.AKI_MCP_DATA_DIR); } catch { blocked = true; }
+        console.log(JSON.stringify({
+          liveStatus: o.bearerStatus('Bearer ' + ${JSON.stringify(live.token)}),
+          deadStatus: o.bearerStatus('Bearer ' + ${JSON.stringify(dead.token)}),
+          listed: o.listTempTokens(),
+          secret: o.getTempTokenSecret({ name: 'survive-restart' })?.token ?? null,
+          blocked,
+        }));
+      `);
+      const after = JSON.parse(afterRaw);
+      assert.equal(after.liveStatus, 'valid', 'live temp token survives restart');
+      assert.equal(after.deadStatus, 'retired', 'revoked temp token stays retired after restart');
+      assert.equal(after.listed.length, 1, 'only live temp token appears in list after restart');
+      assert.equal(after.listed[0].name, 'survive-restart');
+      assert.equal(after.listed[0].lastAgent, 'test-agent/1.0', 'caller metadata survives restart');
+      assert.equal(after.secret, live.token, 'panel reveal secret survives restart');
+      assert.equal(after.blocked, true, 'roots.js blocks temp-tokens.json as a credential file');
+
+      const diskAfter = JSON.parse(readFileSync(storeFile, 'utf8'));
+      assert.equal(expiredOldHash in diskAfter.tokens, false, 'expired token past retention window pruned on boot');
+      assert.equal(diskAfter.tokens[expiredFreshHash].token, null, 'freshly expired token plaintext scrubbed on boot');
+    } finally {
+      rmSync(persistDir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: temp tokens — named tokens, caps/uniqueness, caller principal isolation, CLI proxy, legacy 4.2.0 proxy, panel mint and revoke, restart persistence, guide MIME');
 } finally {
   Date.now = realNow;
   server.closeAllConnections();

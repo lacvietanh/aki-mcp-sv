@@ -434,7 +434,7 @@ ${secretField('Access token', accessToken)}
   <div class="acts"><input type="text" id="tempName" placeholder="Optional name (e.g. aistudio-p60, postman)" maxlength="48" aria-label="Temporary token name"${origin ? '' : ' disabled'} style="max-width:280px"><button type="button" class="primary" data-act="mintTemp"${origin ? '' : ' disabled'}>Mint temp token &amp; copy kickoff</button><span class="msg" id="msgTemp"></span></div>
   ${origin ? '' : noOriginNotice('so the web chat can reach this computer')}
   <textarea id="tempKickoff" class="mono" rows="6" readonly hidden style="width:100%"></textarea>
-  <p class="helptext" id="tempKickoffNote" hidden>You can also rename or re-copy the kickoff or raw token from any live row below until it is revoked, expires, or AkiMCP restarts.</p>
+  <p class="helptext" id="tempKickoffNote" hidden>You can also rename or re-copy the kickoff or raw token from any live row below until it is revoked or expires.</p>
   <div id="tempList"></div>
   <div class="acts"><button type="button" data-act="revokeAllTemp" id="revokeAllTemp" hidden>Revoke all temporary tokens</button></div>
 </div>

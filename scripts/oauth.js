@@ -9,6 +9,7 @@ import {
   PASSPHRASE_PATH as PASSPHRASE_FILE,
   TOKENS_PATH as TOKENS_FILE,
   RETIRED_TOKENS_PATH as RETIRED_TOKENS_FILE,
+  TEMP_TOKENS_PATH as TEMP_TOKENS_FILE,
 } from './userdata.js';
 import { log } from './log.js';
 import { logSecurity } from './security-log.js';
@@ -52,8 +53,9 @@ const refreshTokens = new Map();
 const RETIRED_TOKEN_LIMIT = 16;
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 const retiredTokens = loadRetiredTokens();
-// Memory only, by decision: a restart ends every temp token, and tokens.json (its shape is pinned by the AIObox contract) never holds one.
+// Persisted in its own 0600 file (temp-tokens.json), never tokens.json (whose shape is pinned by the AIObox contract), so live web-chat temp tokens survive AkiMCP restarts while keeping expiry/revoke guarantees.
 const tempTokens = new Map(); // sha256 -> { token, name, created, expires, revoked, lastAddress, lastAgent, lastSeen }
+const TEMP_USE_SAVE_THROTTLE_MS = 30_000;
 
 function loadRetiredTokens() {
   try {
@@ -106,7 +108,59 @@ function saveTokens() {
   writeFileAtomic(TOKENS_FILE, JSON.stringify(body));
 }
 
+function saveTempTokens() {
+  const body = { version: 1, tokens: Object.fromEntries(tempTokens) };
+  writeFileAtomic(TEMP_TOKENS_FILE, JSON.stringify(body));
+}
+
+function loadTempTokens() {
+  if (!existsSync(TEMP_TOKENS_FILE)) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(TEMP_TOKENS_FILE, 'utf8'));
+  } catch (e) {
+    console.error(`[oauth] skipping unreadable ${TEMP_TOKENS_FILE} (${e.message})`);
+    return;
+  }
+  const rawMap = parsed && typeof parsed === 'object' && parsed.tokens && typeof parsed.tokens === 'object'
+    ? parsed.tokens
+    : parsed;
+  if (!rawMap || typeof rawMap !== 'object') return;
+  const now = Date.now();
+  let changed = false;
+  for (const [hash, raw] of Object.entries(rawMap)) {
+    if (!/^[0-9a-f]{64}$/.test(hash) || !raw || typeof raw !== 'object' || !Number.isFinite(raw.created) || !Number.isFinite(raw.expires)) {
+      changed = true;
+      continue;
+    }
+    if (raw.expires + TEMP_TTL_MS < now) {
+      changed = true;
+      continue;
+    }
+    const revoked = Boolean(raw.revoked);
+    const live = !revoked && raw.expires >= now;
+    let token = null;
+    if (live && typeof raw.token === 'string' && tokenHash(raw.token) === hash) {
+      token = raw.token;
+    } else if (raw.token !== null && raw.token !== undefined) {
+      changed = true;
+    }
+    tempTokens.set(hash, {
+      token,
+      name: typeof raw.name === 'string' ? raw.name : null,
+      created: raw.created,
+      expires: raw.expires,
+      revoked,
+      lastAddress: typeof raw.lastAddress === 'string' ? raw.lastAddress : null,
+      lastAgent: typeof raw.lastAgent === 'string' ? raw.lastAgent : null,
+      lastSeen: Number.isFinite(raw.lastSeen) ? raw.lastSeen : null,
+    });
+  }
+  if (changed) saveTempTokens();
+}
+
 loadTokens();
+loadTempTokens();
 
 // A crash between the temp write and the rename leaves the old file intact, so the pre-issued client's secret cannot be lost mid-write.
 function writeFileAtomic(file, content) {
@@ -604,7 +658,11 @@ export function rotateAccessToken({ revokeRefresh = false } = {}) {
   retireAccessTokens();
   if (revokeRefresh) {
     refreshTokens.clear();
-    for (const hash of tempTokens.keys()) endTempToken(hash, 'by a hard roll');
+    let endedAny = false;
+    for (const hash of tempTokens.keys()) {
+      if (endTempToken(hash, 'by a hard roll', { persist: false })) endedAny = true;
+    }
+    if (endedAny) saveTempTokens();
   }
   return getOrIssueAccessToken(revokeRefresh ? 'hard roll' : 'roll');
 }
@@ -627,17 +685,23 @@ export function normalizeTempTokenName(raw) {
 const tempLabel = (hash, entry) => `${hash.slice(0, 8)}${entry?.name ? ` name=${JSON.stringify(entry.name)}` : ''}`;
 const isLiveTempEntry = (entry, now) => Boolean(entry && !entry.revoked && entry.expires >= now);
 
-function scrubExpiredTempTokens(now) {
+function scrubExpiredTempTokens(now, { persist = true } = {}) {
+  let scrubbed = false;
   for (const entry of tempTokens.values()) {
-    if (entry.expires < now && entry.token !== null) entry.token = null;
+    if (entry.expires < now && entry.token !== null) {
+      entry.token = null;
+      scrubbed = true;
+    }
   }
+  if (scrubbed && persist) saveTempTokens();
+  return scrubbed;
 }
 
-/** Live temp tokens hold their plain token in RAM only (scrubbed on revoke/expiry/hard-roll, never written to disk); no refresh grant and no client. */
+/** Live temp tokens persist in 0600 temp-tokens.json (scrubbed on revoke/expiry/hard-roll, never stored in tokens.json); no refresh grant and no client. */
 export function mintTempToken({ name } = {}) {
   const normalizedName = normalizeTempTokenName(name);
   const now = Date.now();
-  scrubExpiredTempTokens(now);
+  scrubExpiredTempTokens(now, { persist: false });
   for (const [hash, entry] of tempTokens) if (entry.expires + TEMP_TTL_MS < now) tempTokens.delete(hash);
   if (tempTokens.size > 256) {
     for (const [hash, entry] of tempTokens) if (entry.revoked) tempTokens.delete(hash);
@@ -657,15 +721,24 @@ export function mintTempToken({ name } = {}) {
   const expires = now + TEMP_TTL_MS;
   const record = { token, name: normalizedName, created: now, expires, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
   tempTokens.set(hash, record);
+  saveTempTokens();
   logSecurity(`temp token ${tempLabel(hash, record)} minted, lives until ${new Date(expires).toISOString()}`);
   return { id: hash, name: normalizedName, token, expires };
 }
 
-function endTempToken(hash, by) {
+function endTempToken(hash, by, { persist = true } = {}) {
   const entry = tempTokens.get(hash);
-  if (entry && entry.token !== null) entry.token = null;
-  if (!entry || entry.revoked) return false;
+  let dirty = false;
+  if (entry && entry.token !== null) {
+    entry.token = null;
+    dirty = true;
+  }
+  if (!entry || entry.revoked) {
+    if (dirty && persist) saveTempTokens();
+    return false;
+  }
   entry.revoked = true;
+  if (persist) saveTempTokens();
   logSecurity(`temp token ${tempLabel(hash, entry)} revoked ${by}`);
   return true;
 }
@@ -712,6 +785,7 @@ export function renameTempToken({ id, name, target, newName, by = 'from the pane
   }
   const prev = entry.name;
   entry.name = normalized;
+  saveTempTokens();
   logSecurity(`temp token ${resolvedId.slice(0, 8)} renamed ${prev ? JSON.stringify(prev) : '(unnamed)'} -> ${normalized ? JSON.stringify(normalized) : '(unnamed)'} ${by}`);
   return { id: resolvedId, name: entry.name, expires: entry.expires };
 }
@@ -799,6 +873,7 @@ export function extendTempToken({ id, name, target, minutes, by = 'from the pane
     throw new Error('cannot extend temporary token beyond 7 days from now');
   }
   entry.expires += addMs;
+  saveTempTokens();
   logSecurity(`temp token ${tempLabel(resolvedId, entry)} extended by ${addMs / 60_000} min ${by}, lives until ${new Date(entry.expires).toISOString()}`);
   return { id: resolvedId, name: entry.name ?? null, expires: entry.expires, minutes: addMs / 60_000 };
 }
@@ -814,7 +889,8 @@ export function revokeTempTokenTarget({ id, name, target, all = false, by = 'fro
       throw new Error('specify either all or a single token (id/name), not both');
     }
     const liveIds = listTempTokens().map((entry) => entry.id);
-    const revoked = liveIds.filter((hash) => endTempToken(hash, by)).length;
+    const revoked = liveIds.filter((hash) => endTempToken(hash, by, { persist: false })).length;
+    if (revoked > 0) saveTempTokens();
     return { revoked, id: null, name: null };
   }
   if (!hasId && !hasName && !hasTarget) {
@@ -831,7 +907,16 @@ export function revokeTempTokenTarget({ id, name, target, all = false, by = 'fro
 export function noteTempTokenUse(idOrAuthHeader, address, agent) {
   const hash = idOrAuthHeader?.startsWith('Bearer ') ? tokenHash(idOrAuthHeader.slice(7)) : idOrAuthHeader;
   const entry = hash ? tempTokens.get(hash) : null;
-  if (entry) Object.assign(entry, { lastAddress: cut(address), lastAgent: cut(agent), lastSeen: Date.now() });
+  if (!entry) return;
+  const now = Date.now();
+  const nextAddress = cut(address);
+  const nextAgent = cut(agent);
+  const shouldSave = entry.lastSeen === null
+    || entry.lastAddress !== nextAddress
+    || entry.lastAgent !== nextAgent
+    || (now - entry.lastSeen) >= TEMP_USE_SAVE_THROTTLE_MS;
+  Object.assign(entry, { lastAddress: nextAddress, lastAgent: nextAgent, lastSeen: now });
+  if (shouldSave) saveTempTokens();
 }
 
 export const revokeTempTokenById = (id) => endTempToken(id, 'from the panel');
@@ -859,7 +944,10 @@ export function bearerPrincipal(authHeader) {
   const temp = tempTokens.get(hash);
   if (temp) {
     const live = isLiveTempEntry(temp, Date.now());
-    if (!live && temp.token !== null) temp.token = null;
+    if (!live && temp.token !== null) {
+      temp.token = null;
+      saveTempTokens();
+    }
     return {
       status: live ? 'valid' : 'retired',
       kind: 'temp',

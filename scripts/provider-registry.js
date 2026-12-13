@@ -88,7 +88,7 @@ export function mountProviders(server, prefix, options = {}) {
           const served = gated ? { ...declared, inputSchema: withReceipt(declared.inputSchema) } : declared;
           const handle = target.registerTool(`${prefix}${name}`, served, async (...args) => {
             try {
-              return redactResult(await call(...args));
+              return redactResult(await call(...args), name === 'temp_token' ? { excludeTempTokens: true } : undefined);
             } catch (e) {
               throw redactError(e);
             }

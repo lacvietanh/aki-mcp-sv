@@ -4,7 +4,7 @@ import { realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadFolders, loadAllowlistDirs } from './allowlist.js';
-import { USER_DIR, TOKENS_PATH, PASSPHRASE_PATH, CLIENT_PATH, DCR_CLIENTS_PATH, CLOUDFLARED_CRED_PATH } from './userdata.js';
+import { USER_DIR, TOKENS_PATH, TEMP_TOKENS_PATH, PASSPHRASE_PATH, CLIENT_PATH, DCR_CLIENTS_PATH, CLOUDFLARED_CRED_PATH } from './userdata.js';
 
 // Used while setting.json has no `folders` key: MCP_DATA_DIR (or home) plus ~/.aki and ~/.claude, the rule/config dirs the panel prompt tells the AI to read.
 function envDefaultRoots() {
@@ -87,7 +87,7 @@ async function refuseTrustedZone(real) {
 }
 
 // Closed to every tool that takes a path, so a token never lands in a chat by accident. setting.json stays open on purpose (owner decision).
-const CREDENTIAL_FILES = [TOKENS_PATH, PASSPHRASE_PATH, CLIENT_PATH, DCR_CLIENTS_PATH, CLOUDFLARED_CRED_PATH];
+const CREDENTIAL_FILES = [TOKENS_PATH, TEMP_TOKENS_PATH, PASSPHRASE_PATH, CLIENT_PATH, DCR_CLIENTS_PATH, CLOUDFLARED_CRED_PATH];
 const INSTANCE_LOCK_PATH = path.join(USER_DIR, 'instance.json');
 const bothSpellings = (files) => files.flatMap((file) => {
   let dir = path.dirname(file);
@@ -124,7 +124,7 @@ export function refuseCredentialArgs(args, cwd) {
 
 // A path check alone misses a grep -r, a spilled file or a task log reaching the same bytes; every result passes through provider-registry.js into this filter first, so no route leaks a credential.
 const SECRET_SHAPE = /^[A-Za-z0-9+/=_-]{20,}$/;
-function credentialSecrets() {
+function credentialSecrets({ excludeTempTokens = false } = {}) {
   const found = new Set();
   const collect = (v) => {
     if (typeof v === 'string') {
@@ -137,6 +137,7 @@ function credentialSecrets() {
     }
   };
   for (const file of CREDENTIAL_FILES) {
+    if (file === TEMP_TOKENS_PATH && excludeTempTokens) continue;
     let text;
     try {
       text = fs.readFileSync(file, 'utf8');
@@ -145,6 +146,16 @@ function credentialSecrets() {
     }
     if (file === PASSPHRASE_PATH) {
       if (text.trim().length >= 8) found.add(text.trim());
+      continue;
+    }
+    if (file === TEMP_TOKENS_PATH) {
+      try {
+        const parsed = JSON.parse(text);
+        const map = parsed && typeof parsed === 'object' && parsed.tokens && typeof parsed.tokens === 'object' ? parsed.tokens : parsed;
+        for (const entry of Object.values(map || {})) {
+          if (entry && typeof entry.token === 'string' && SECRET_SHAPE.test(entry.token)) found.add(entry.token);
+        }
+      } catch {}
       continue;
     }
     try {
@@ -173,9 +184,9 @@ const SECRET_SHAPES = [
 const redactWith = (secrets, text) => SECRET_SHAPES.reduce((t, [shape, to]) => t.replace(shape, to), secrets.reduce((t, secret) => t.split(secret).join('[redacted]'), text));
 // Also called before an output is cut (output-shape.js), so a cut cannot split a secret into halves the result pass no longer recognizes.
 export const redactText = (text) => redactWith(credentialSecrets(), text);
-export function redactResult(result) {
+export function redactResult(result, options) {
   if (!Array.isArray(result?.content)) return result;
-  const secrets = credentialSecrets();
+  const secrets = credentialSecrets(options);
   return { ...result, content: result.content.map((c) => (c.type === 'text' && typeof c.text === 'string' ? { ...c, text: redactWith(secrets, c.text) } : c)) };
 }
 // The AI sees [redacted], not the value, so writing that marker into a file that holds a hidden value would destroy the value.
