@@ -53,7 +53,7 @@ const refreshTokens = new Map();
 const RETIRED_TOKEN_LIMIT = 16;
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 const retiredTokens = loadRetiredTokens();
-// Persisted in its own 0600 file (temp-tokens.json), never tokens.json (whose shape is pinned by the AIObox contract), so live web-chat temp tokens survive AkiMCP restarts while keeping expiry/revoke guarantees.
+// Kept in its own 0600 temp-tokens.json so live ones survive a restart; tokens.json's shape is pinned by the AIObox contract.
 const tempTokens = new Map(); // sha256 -> { token, name, created, expires, revoked, lastAddress, lastAgent, lastSeen }
 const TEMP_USE_SAVE_THROTTLE_MS = 30_000;
 

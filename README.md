@@ -186,9 +186,9 @@ For a web chat with no custom MCP connector whose AI can still send HTTP request
 3. Give the AI your task.
 4. When the work is done, tell the AI so: it sends one `DELETE` to the MCP URL — or, for POST-only clients on AkiMCP 4.3.0+, calls `aki__temp_token` with `op="revoke_self"` — deletes or scrubs its state file, and the token stops working. Or click **Revoke** beside the token in the panel, or run `akimcp temp-token revoke <name|id>`.
 
-Each token in the panel list (and in `akimcp temp-token list` or `aki__temp_token op="list"`) shows its name, short ID, when it was last used and from which address and app. From any live row in the panel you can **Rename** inline (or run `akimcp temp-token rename <name|id> <new-name|--clear>`), **Copy kickoff**, **Copy token**, or click **+30 min** (or `akimcp temp-token extend <name|id>` / `aki__temp_token op="extend"`) to extend it by 30 minutes, up to 7 days from now; an expired or revoked token stays dead.
+Each token in the panel list (and in `akimcp temp-token list` or `aki__temp_token op="list"`) shows its name, short ID, when it was last used and from which address and app. From any live row in the panel you can **Rename** inline (or run `akimcp temp-token rename <name|id> <new-name|--clear>`), **Copy kickoff**, **Copy token**, or click **+30 min** (or `akimcp temp-token extend <name|id> [--minutes <n>]` / `aki__temp_token op="extend"`) to extend it by 30 minutes, or by `n` minutes from the CLI, up to 7 days from now; an expired or revoked token stays dead.
 
-A temporary token lasts 4 hours unless extended (up to 64 active temporary tokens at once), lives only in memory (restarting AkiMCP revokes every one) and never touches the shared access token, so your other connectors keep working. A chat authenticated with a temporary token can only inspect (`op="list"`) or revoke (`op="revoke_self"`) its own token — it cannot mint, extend or revoke other temporary tokens. **Roll & sign out all clients** also revokes every temporary token.
+A temporary token lasts 4 hours unless extended (up to 64 active temporary tokens at once), survives an AkiMCP restart (kept in `~/.aki/mcpsv/temp-tokens.json`, 0600, so end a token you are done with by **Revoke**) and never touches the shared access token, so your other connectors keep working. A chat authenticated with a temporary token can only inspect (`op="list"`) or revoke (`op="revoke_self"`) its own token — it cannot mint, extend or revoke other temporary tokens. **Roll & sign out all clients** also revokes every temporary token.
 
 ## Connecting from any other AI (sign-in)
 
@@ -398,6 +398,7 @@ Your data lives outside the repo, at `~/.aki/mcpsv/` (the same convention CLIs l
 ├── oauth-dcr-clients.json # clients that self-registered via /register, one per ChatGPT connector (0600)
 ├── passphrase.txt        # passphrase for the /authorize consent screen (0600)
 ├── tokens.json           # access/refresh tokens (0600)
+├── temp-tokens.json      # live temporary tokens, kept across restarts (0600)
 └── prompts/              # editable copy of the shared summarize-for-handoff prompt (Postman daemon), seeded from scripts/postman/prompts/
 ```
 
@@ -470,11 +471,11 @@ Use `aki__find_path` to locate a file or directory — it scans the whole tree i
 
 - **Remote access** goes through minimal OAuth 2.1: an allowlisted redirect, a 50-bit passphrase at `/authorize`, PKCE S256. Every web AI that signs in with OAuth self-registers (DCR); the pre-issued Client ID/Secret serves any client that wants a static pair; a client with only a header field (Buda) sends the access token as a Bearer. Whoever knows the passphrase can get a token, so treat it like the token.
 - **One shared access token** (1 year) for every client, shown and rolled in panel section 1. *Roll & sign out all clients* is the answer to any leak.
-- **Temporary tokens** (4 hours, optional unique name, +30 min per extension up to 7 days, max 64 live, memory only) for [any HTTP chat](#connecting-from-any-http-chat): managed from the panel, the local CLI (`akimcp temp-token`) or `aki__temp_token` (where temp-token callers are isolated to self-list and `revoke_self`, and `aki__local_fetch` blocks the control panel port and `x-panel-token`). Each one is revoked by its own chat with `DELETE /mcp` or `op="revoke_self"`, by **Revoke** in the panel, by expiry or by a restart, without touching the shared token. *Roll & sign out all clients* revokes them too.
+- **Temporary tokens** (4 hours, optional unique name, +30 min per extension up to 7 days, max 64 live, kept across restarts in `temp-tokens.json`) for [any HTTP chat](#connecting-from-any-http-chat): managed from the panel, the local CLI (`akimcp temp-token`) or `aki__temp_token` (where temp-token callers are isolated to self-list and `revoke_self`, and `aki__local_fetch` blocks the control panel port and `x-panel-token`). Each one is revoked by its own chat with `DELETE /mcp` or `op="revoke_self"`, by **Revoke** in the panel or by expiry, without touching the shared token; a restart does not end it. *Roll & sign out all clients* revokes them too.
 - **Loopback is not trusted**: the server binds `127.0.0.1` only and still requires the token, so a web page in your browser cannot drive it. The panel binds `127.0.0.1` too and needs its own per-start token.
 - **Wrong credentials get blocked**: default 5 in 60 seconds, then 15 minutes of `429`. Valid tokens are never counted or blocked. Panel section 7 edits every number, lists blocked callers and releases them, and shows every registered client (Delete for one that never got a token; Revoke & roll or Remove only for the rest) and who used the token since the last restart, with a filter, sortable columns and Refresh on each table; section 9 shows the security log (`security.log` in the data dir, rotated at 1 MB).
 - **Folder scope and shell:** file, search and Git tools and shell working directories are confined to listed folders (default home plus `~/.aki` and `~/.claude`). `run_cmd` executes allowlisted commands without a shell, but ordinary path arguments are not confined to those folders; credential-file arguments are refused (panel sections 5 and 6). Commands you add are your responsibility.
-- **Secrets** (`passphrase.txt`, `tokens.json`, `oauth-client.json`, `oauth-dcr-clients.json`) live in `~/.aki/mcpsv/`, mode 0600, never in the repo.
+- **Secrets** (`passphrase.txt`, `tokens.json`, `temp-tokens.json`, `oauth-client.json`, `oauth-dcr-clients.json`) live in `~/.aki/mcpsv/`, mode 0600, never in the repo.
 
 ### How this differs from Desktop Commander
 
