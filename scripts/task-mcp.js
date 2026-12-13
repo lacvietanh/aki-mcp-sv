@@ -30,17 +30,26 @@ function loadTasks() {
   }
 }
 
+const MAX_FINISHED_TASKS = 100;
+
+// Bounds tasks.json by trimming finished records, oldest first. A live task stays whatever its age: once dropped it is invisible to list and cannot be stopped (docs/plan/done/task-lifecycle-dec12.md T1).
+export function pruneTasks(tasks) {
+  const entries = Object.entries(tasks);
+  if (entries.length <= MAX_FINISHED_TASKS) return tasks;
+  const live = [];
+  const finished = [];
+  for (const entry of entries) (entry[1]?.status === 'running' && pidAlive(entry[1].pid) ? live : finished).push(entry);
+  if (finished.length <= MAX_FINISHED_TASKS) return tasks;
+  finished.sort((a, b) => new Date(b[1].startTime || 0) - new Date(a[1].startTime || 0));
+  return Object.fromEntries([...live, ...finished.slice(0, MAX_FINISHED_TASKS)]);
+}
+
+// Atomic (temp file + rename, as writeSettings in allowlist.js) so a concurrent reader never sees a half-written tasks.json, which loadTasks would read as empty.
 function saveTasks(tasks) {
   fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-  // Prune completed/stopped tasks if total exceeds 100 to prevent unbounded growth
-  const entries = Object.entries(tasks);
-  if (entries.length > 100) {
-    entries.sort((a, b) => new Date(b[1].startTime || 0) - new Date(a[1].startTime || 0));
-    const pruned = Object.fromEntries(entries.slice(0, 100));
-    fs.writeFileSync(TASKS_FILE, JSON.stringify(pruned, null, 2), 'utf8');
-    return;
-  }
-  fs.writeFileSync(TASKS_FILE, JSON.stringify(tasks, null, 2), 'utf8');
+  const tmp = `${TASKS_FILE}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(pruneTasks(tasks), null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, TASKS_FILE);
 }
 
 function saveTask(task) {
@@ -78,6 +87,25 @@ export function killProcessGroup(pid, signal = 'SIGTERM') {
   if (!pid || typeof pid !== 'number' || pid <= 0) return;
   const killer = KILL_PROCESS_GROUP[process.platform] || KILL_PROCESS_GROUP.posix;
   killer(pid, signal);
+}
+
+const STOP_GRACE_MS = 2000;
+
+async function exitedWithin(pid, ms) {
+  const deadline = Date.now() + ms;
+  while (pidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return true;
+}
+
+// SIGTERM, a grace window, then SIGKILL (Windows' taskkill /t /f is already forced); `exited` is what was observed, never assumed.
+async function stopVerified(pid) {
+  killProcessGroup(pid, 'SIGTERM');
+  if (await exitedWithin(pid, STOP_GRACE_MS)) return { exited: true };
+  killProcessGroup(pid, 'SIGKILL');
+  return { exited: await exitedWithin(pid, STOP_GRACE_MS), escalated: 'SIGKILL' };
 }
 
 const MAX_TAIL_BYTES = 1024 * 1024; // the tail goes to the model; a larger ask is cut here rather than buffered whole
@@ -347,8 +375,10 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
 
   if (action === 'list') {
     let changed = false;
+    const now = Date.now();
     const list = Object.values(tasks).map((t) => {
       const alive = t.status === 'running' && pidAlive(t.pid);
+      const started = Date.parse(t.startTime);
       if (!alive && t.status === 'running') {
         t.status = 'exited';
         changed = true;
@@ -362,6 +392,8 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
         startTime: t.startTime,
         status: t.status,
         alive,
+        // How long a live task has run, so a forgotten server stands out; no TTL: ending one is the owner's call.
+        ...(alive && Number.isFinite(started) ? { ageSeconds: Math.max(0, Math.floor((now - started) / 1000)) } : {}),
       };
     }).sort((a, b) => new Date(b.startTime || 0) - new Date(a.startTime || 0));
 
@@ -422,16 +454,18 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
 
   if (action === 'stop') {
     const alive = task.status === 'running' && pidAlive(task.pid);
-    if (alive) {
-      killProcessGroup(task.pid);
+    const outcome = alive ? await stopVerified(task.pid) : { exited: true };
+    // A process that outlived SIGKILL stays `running`, so list still shows it and stop can be tried again.
+    if (outcome.exited) {
+      task.status = 'stopped';
+      saveTask(task);
     }
-    task.status = 'stopped';
-    saveTask(task);
     return {
       taskId,
       pid: task.pid,
-      stopped: true,
+      stopped: outcome.exited,
       wasAlive: alive,
+      ...outcome,
     };
   }
 

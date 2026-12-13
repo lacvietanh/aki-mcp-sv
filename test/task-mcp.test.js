@@ -13,6 +13,7 @@ import {
   taskStart,
   taskManage,
   readLogTail,
+  pruneTasks,
 } from '../scripts/task-mcp.js';
 import { pidAlive } from '../scripts/pid-alive.js';
 import { readSettings, writeSettings } from '../scripts/allowlist.js';
@@ -71,6 +72,15 @@ async function runTests() {
   } finally {
     try { fs.unlinkSync(tempLog); } catch {}
   }
+
+  // 3b. Pruning past the cap drops only finished records, oldest first; a live task stays whatever its age (a forgotten dev server must stay listable and stoppable).
+  const old = (i) => new Date(Date.UTC(2020, 0, 1, 0, 0, i)).toISOString();
+  const many = { live: { taskId: 'live', pid: process.pid, status: 'running', startTime: old(0) }, dead: { taskId: 'dead', pid: 999999, status: 'running', startTime: old(1) } };
+  for (let i = 0; i < 101; i++) many[`done${i}`] = { taskId: `done${i}`, pid: 999999, status: 'completed', startTime: old(10 + i) };
+  const kept = pruneTasks(many);
+  assert.ok(kept.live, 'a live task is never pruned');
+  assert.equal(Object.keys(kept).length, 101, 'the cap of 100 applies to finished records only');
+  assert.ok(!kept.dead && !kept.done0 && kept.done1 && kept.done100, 'the oldest finished records go first');
 
   // 4. Security gates: disallowed commands & malicious task IDs
   await assert.rejects(
@@ -138,10 +148,13 @@ async function runTests() {
     assert.equal(longTask.status, 'running');
     const runningStatus = await taskManage({ action: 'status', taskId: stopTestId });
     assert.equal(runningStatus.alive, true);
+    const listed = (await taskManage({ action: 'list' })).find((t) => t.taskId === stopTestId);
+    assert.ok(Number.isInteger(listed.ageSeconds) && listed.ageSeconds >= 0, 'a live task shows its age in list');
 
     const stopRes = await taskManage({ action: 'stop', taskId: stopTestId });
     assert.equal(stopRes.stopped, true);
     assert.equal(stopRes.wasAlive, true);
+    assert.equal(stopRes.exited, true, 'stop reports a confirmed exit');
 
     await waitFor(() => !pidAlive(longTask.pid), 'the stopped process exit');
     const afterStopStatus = await taskManage({ action: 'status', taskId: stopTestId });
@@ -152,6 +165,25 @@ async function runTests() {
   } finally {
     await taskManage({ action: 'stop', taskId: stopTestId }).catch(() => {});
     writeSettings(settings);
+  }
+
+  // 8b. A task that ignores SIGTERM is escalated to SIGKILL, and stop reports it exited only once it has.
+  if (process.platform !== 'win32') {
+    const stubbornId = `test_stubborn_${Date.now()}`;
+    writeSettings({ ...settings, shell: { ...settings.shell, allowlist: { added: [['node', '-v', '-e']] } } });
+    let stubborn = null;
+    try {
+      stubborn = await taskStart({ command: `node -e "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)"`, taskId: stubbornId });
+      await waitFor(async () => String(await taskManage({ action: 'tail_logs', taskId: stubbornId })).includes('ready'), 'the SIGTERM handler');
+      const res = await taskManage({ action: 'stop', taskId: stubbornId });
+      assert.equal(res.exited, true);
+      assert.equal(res.escalated, 'SIGKILL');
+      assert.equal(pidAlive(stubborn.pid), false);
+      await taskManage({ action: 'delete', taskId: stubbornId });
+    } finally {
+      if (stubborn) try { process.kill(-stubborn.pid, 'SIGKILL'); } catch {}
+      writeSettings(settings);
+    }
   }
 
   // 9. Test task_manage: list
