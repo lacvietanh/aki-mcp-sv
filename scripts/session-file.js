@@ -116,8 +116,10 @@ const SHAPE_HEADINGS = ['Now', 'Asked', 'Next', 'Decisions', 'Open', 'Files', 'L
 const SHAPE_LINE = /^ss file written: .* · shape(?: (ok)|: missing ([^·]+?))(?: · .*)?$/m;
 // Past this an ss is cut short on some web clients, so the write line says so (pinned note task-1797164670766 (b)).
 const SS_SIZE_WARN = 35 * 1024;
-// An Open bullet that says nothing is open, or is ticked off, is not an open item.
-const CLOSED_ITEM = /^(?:\[x\]|done\b|\(none\)$|none$|không có$|—$|-$)/i;
+// An Open bullet that says nothing is open, or is ticked off (`[x]`, a `DONE` marker, not a word such as "Done criteria"), is not an open item.
+const CLOSED_ITEM = /^(?:\[x\]|done(?:\s*$|\s*[(:—–-])|\(none\)$|none$|không có$|—$|-$)/i;
+const BULLET = /^\s*[-*]\s+(.*\S)\s*$/;
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
 // v2 D6: what an ss lacks of the frontmatter keys and headings, as written (`status`, `## Now`); empty when it has them all. A v1 file is reported, never refused.
 export function shapeOf(text) {
@@ -144,14 +146,24 @@ function openItems(text) {
   for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
     const head = /^## (.*\S)\s*$/.exec(line)?.[1];
     if (head !== undefined) { inOpen = head === 'Open'; continue; }
-    const item = inOpen && /^\s*[-*]\s+(.*\S)\s*$/.exec(line)?.[1];
+    const item = inOpen && BULLET.exec(line)?.[1];
     if (!item || CLOSED_ITEM.test(item)) continue;
     items.push(item.replace(/^\[ \]\s*/, ''));
   }
   return items;
 }
 
-// A handoff loses an item when the successor does not carry it: the parent's open items this file does not repeat. Reads the parent, never writes it; a parent that cannot be read is named, never thrown.
+// True when the item stands in the bullet as whole words, so `ship` is not carried by `shipped`.
+function namesItem(bullet, item) {
+  for (let at = bullet.indexOf(item); at >= 0; at = bullet.indexOf(item, at + 1)) {
+    const before = bullet[at - 1];
+    const after = bullet[at + item.length];
+    if (!(before && WORD_CHAR.test(before)) && !(after && WORD_CHAR.test(after))) return true;
+  }
+  return false;
+}
+
+// The parent's open items no bullet of this file names: reads the parent, never writes it, and names one it cannot read.
 function parentNote(text) {
   const parent = parentOf(text);
   if (!parent) return null;
@@ -163,7 +175,8 @@ function parentNote(text) {
   } catch (e) {
     return e.code === 'ENOENT' ? 'parent missing' : 'parent unreadable';
   }
-  const dropped = openItems(parentText).filter((item) => !String(text).includes(item)).length;
+  const bullets = String(text).replace(/\r\n/g, '\n').split('\n').map((line) => BULLET.exec(line)?.[1]).filter(Boolean);
+  const dropped = openItems(parentText).filter((item) => !bullets.some((bullet) => namesItem(bullet, item))).length;
   return dropped ? `parent open: ${dropped} item(s) not in this ss` : null;
 }
 

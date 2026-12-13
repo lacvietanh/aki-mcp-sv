@@ -208,6 +208,10 @@ test('the write-time note adds the size past 35 KB and the parent open items a s
   assert.match(shapeNote(`${head(`"${parent}"`)}- ship the guide\n`), / · parent open: 1 item\(s\) not in this ss$/, 'a carried item counts as carried; a quoted path is read');
   assert.equal(shapeNote(`${head(parent)}- ship the guide\n- check the canary\n`).includes(' · parent'), false, 'every item carried: nothing said');
   assert.equal(fs.readFileSync(parent, 'utf8').includes('ship the guide'), true, 'the parent is never written');
+
+  fs.writeFileSync(parent, '---\nstatus: handed-off\n---\n## Open\n- Done criteria: the canary passes\n- DONE — shipped\n- ship\n');
+  assert.match(shapeNote(head(parent)), / · parent open: 2 item\(s\) not in this ss$/, 'a DONE marker closes an item; a word starting with done does not');
+  assert.match(shapeNote(`${head(parent)}shipping notes, no bullet\n- shipped the guide\n- Done criteria: the canary passes\n`), / · parent open: 1 item\(s\) not in this ss$/, 'only a bullet naming the item as whole words carries it');
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
