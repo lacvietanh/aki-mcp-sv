@@ -183,7 +183,7 @@ try {
   assert.ok(!revAfterExt.kickoff.includes('EXPIRES:'), 'kickoff omits volatile EXPIRES line');
   assert.equal(revAfterExt.expires, extBeforeRev.expires, 'JSON response still returns extended expires');
 
-  // Revoking scrubs plaintext token from RAM immediately.
+  // Revoking scrubs the plaintext token at once.
   assert.equal((await ROUTES['POST /api/temp-token/revoke']({ id: listed.tokens[0].id })).message, 'revoked 1 temporary token');
   assert.equal(bearerStatus(bearer(labels.TOKEN)), 'retired');
   assert.equal(getTempTokenSecret({ id: listed.tokens[0].id }), null, 'revoked token secret is scrubbed');
@@ -191,7 +191,7 @@ try {
   await assert.rejects(() => ROUTES['POST /api/temp-token/rename']({ id: listed.tokens[0].id, newName: 'ghost' }), /no live temporary token/);
   assert.deepEqual((await ROUTES['GET /api/temp-tokens']()).tokens, []);
 
-  // Expiry and hard roll also scrub plaintext secrets in RAM.
+  // Expiry and hard roll also scrub the plaintext token.
   const expTok = mintTempToken({ name: 'exp-scrub' });
   assert.equal(getTempTokenSecret({ id: expTok.id })?.token, expTok.token);
   Date.now = () => realNow() + 5 * 3600_000;
@@ -247,7 +247,9 @@ try {
 
   const kickoffLead = tempTokenKickoff({ mcpUrl: 'https://x/mcp', token: 't' }).split('\n')[0];
   for (const snippet of [
-    '> Guide rev 4 · AkiMCP 4.4+',
+    '> Guide rev 5 · AkiMCP 4.4+',
+    '(4.5+ keeps it across restarts)',
+    `printf 'Authorization: Bearer %s\\n' "$TOKEN" | curl -sS -H @-`,
     kickoffLead,
     `GUIDE: ${GUIDE_URL}`,
     'never write `TOKEN` or `token.json` inside an app or repo workspace',
@@ -270,6 +272,7 @@ try {
   assert.ok(Buffer.byteLength(guideText, 'utf8') <= 8192, `mcp-http.md fits 8 KiB shell buffers (${Buffer.byteLength(guideText, 'utf8')} bytes)`);
   assert.doesNotMatch(guideText, /cannot revoke the token itself/i, 'mcp-http.md must not claim POST-only clients cannot revoke on 4.3.0+');
   assert.doesNotMatch(guideText, /AIObox|chủ|lead/i, 'public mcp-http.md keeps neutral owner terminology');
+  assert.doesNotMatch(guideText, /-H "Authorization: Bearer \$TOKEN"/, 'no curl example puts the token in argv, where ps shows it');
 
   // Name normalization, NFC, control-char stripping, length caps, case-insensitive uniqueness, selector conflicts, 7-day extend cap, and 64-live cap.
   assert.equal(normalizeTempTokenName(undefined), null);
@@ -587,7 +590,6 @@ try {
       },
     };
     registerSystemTools(mockServer, { tempTokenMode: 'proxy' });
-    assert.ok(tempToolHandler, 'temp_token handler registered');
 
     const legacyMint = await tempToolHandler({ op: 'mint' });
     assert.equal(legacyMint.isError, undefined, legacyMint.content[0].text);
@@ -612,7 +614,7 @@ try {
     legacyPanel.close();
   }
 
-  // Disk persistence (#27): live temp tokens survive an AkiMCP restart in 0600 temp-tokens.json, tokens.json stays untouched, expired/revoked entries scrub/prune on boot, and roots.js closes temp-tokens.json as a credential file.
+  // Live temp tokens survive a restart in 0600 temp-tokens.json; boot prunes and scrubs; roots.js treats the file as a credential.
   {
     const persistDir = mkdtempSync(path.join(os.tmpdir(), 'aki-temp-persist-test-'));
     try {
@@ -674,6 +676,18 @@ try {
       const diskAfter = JSON.parse(readFileSync(storeFile, 'utf8'));
       assert.equal(expiredOldHash in diskAfter.tokens, false, 'expired token past retention window pruned on boot');
       assert.equal(diskAfter.tokens[expiredFreshHash].token, null, 'freshly expired token plaintext scrubbed on boot');
+
+      await runSub(`
+        const o = await import(${JSON.stringify(oauthUrl)});
+        o.rotateAccessToken({ revokeRefresh: true });
+        console.log('rolled');
+      `);
+      const rolled = JSON.parse(await runSub(`
+        const o = await import(${JSON.stringify(oauthUrl)});
+        console.log(JSON.stringify({ status: o.bearerStatus('Bearer ' + ${JSON.stringify(live.token)}), listed: o.listTempTokens().length }));
+      `));
+      assert.deepEqual(rolled, { status: 'retired', listed: 0 }, 'a hard roll ends a persisted temp token, and the next start keeps it ended');
+      assert.equal(readFileSync(storeFile, 'utf8').includes(live.token), false, 'a hard roll scrubs the plaintext from disk');
     } finally {
       rmSync(persistDir, { recursive: true, force: true });
     }

@@ -1,5 +1,5 @@
 # Connecting to AkiMCP over HTTP
-> Guide rev 4 · AkiMCP 4.4+
+> Guide rev 5 · AkiMCP 4.4+
 
 Connect an HTTP chat client to the owner's AkiMCP server with a temporary token.
 
@@ -11,7 +11,7 @@ MCP_URL: https://<owner-host>/mcp
 TOKEN: <temporary token>
 NAME: <optional token name — omitted when unnamed>
 ````
-`TOKEN` defaults to 4h (owner may extend in panel); ends on revoke, expiry, or a full roll (older servers also end it on restart).
+`TOKEN` defaults to 4h (owner may extend in panel); ends on revoke, expiry, or a full roll (4.5+ keeps it across restarts).
 
 ## 1. Token & state storage (security lock)
 - Never print `TOKEN` in chat, commits, URLs, logs, CLI `argv`, or public output, and **never write `TOKEN` or `token.json` inside an app or repo workspace** (dev servers serve workspace files; Export/Share/Deploy bundles them).
@@ -94,7 +94,7 @@ elif cmd == "revoke":
 
 ### 2b. Non-Python clients
 - **Node 18+:** mirror `akimcp.py` with `fetch()` + `0600` `token.json` outside workspace.
-- **POSIX sh / curl (no Bash arrays):** pass `-A 'akimcp-client/1.0' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18'`; check HTTP `200`, extract `MCP-Session-Id` (`awk -F':' 'tolower($1)=="mcp-session-id"{sub(/^[[:space:]]+/,"",$2); print $2; exit}'`).
+- **POSIX sh / curl 7.55+:** header via stdin, never `argv`: `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- -A 'akimcp-client/1.0' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18'`; check HTTP `200`, extract `MCP-Session-Id` (`awk -F':' 'tolower($1)=="mcp-session-id"{sub(/^[[:space:]]+/,"",$2); print $2; exit}'`).
 - **Postman:** collection vars `mcp_url`, `token` (secret), `session_id`; on `initialize`: `const sid = pm.response.headers.get("MCP-Session-Id"); if (sid) pm.collectionVariables.set("session_id", sid);`.
 
 ## 3. Errors
@@ -108,5 +108,5 @@ elif cmd == "revoke":
 
 ## 4. Revoke
 Only when the owner says the work is done (never on compaction or transient errors), and never a token shared with others (delete only your own state):
-- **`DELETE`:** `python3 /tmp/akimcp/akimcp.py revoke` (or `curl -sS -f -A 'akimcp-client/1.0' -X DELETE "$MCP_URL" -H "Authorization: Bearer $TOKEN" && rm -rf /tmp/akimcp`). `2xx`/`401` → delete `token.json` and helper; on network error ask owner to click **Revoke** in panel first.
+- **`DELETE`:** `python3 /tmp/akimcp/akimcp.py revoke` (or the §2b curl with `-f -X DELETE "$MCP_URL"`, then `rm -rf /tmp/akimcp`). `2xx`/`401` → delete `token.json` and helper; on network error ask owner to click **Revoke** in panel first.
 - **POST-only (4.3.0+):** `aki__temp_token` `{"op":"revoke_self","receipt":"sha256:<64 hex>"}`, then delete `token.json` and helper.
