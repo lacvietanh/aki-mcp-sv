@@ -26,8 +26,8 @@ Remove synchronous I/O stalls and state-file race risks in the single-process MC
 
 - [x] **P1 — Async `find_path` traversal:** `walk()` and `findPath()` use `fs.promises.opendir` with `for await` (closes each handle, also on a throw) and the handler is `async`; output, `SKIP_DIRS`, `MAX_DEPTH`, sorting and omitted notes unchanged (covered by `test/search-mcp.test.js`).
 - [x] **P2 — Cache for `credentialSecrets()`:** secrets are kept per `excludeTempTokens` slot, keyed by each credential file's and `instance.json`'s size, inode, mtime and ctime in nanoseconds (`fs.statSync(..., { bigint: true })`), with `-` for a missing file; a stat that fails any other way gives no key and the files are read. Tested in `test/credential-redaction.test.js` (in-place roll at the same size, rename-over, delete and restore).
-- [ ] **P3 — Cache for `readSettingsChecked()`:** not built, see Decided.
-- [ ] **P4 — Defer log pruning, async append:** not built, see Decided.
+- [-] **P3 — Cache for `readSettingsChecked()`:** dropped: a cache saves one small read per call but needs a deep copy per caller; see Decided.
+- [-] **P4 — Defer log pruning, async append:** dropped: no measured cost, and an async append could lose the last lines at exit; see Decided.
 - [x] **P5 — Receipt cap & atomic task persistence:** `MAX_ISSUED` 200 → 1000 in `scripts/rule-gate.js`; `saveTasks()` writes a temp file and renames it over `tasks.json` (with T1 of `task-lifecycle-dec12.md`).
 - [x] **P6 — Tests:** `test/rule-gate.test.js` (cap 1000, seen red then green), `test/credential-redaction.test.js` (P2), `test/task-mcp.test.js` (P5 with T1–T4), `test/search-mcp.test.js` unchanged and green (P1 parity); `npm test` green.
 
