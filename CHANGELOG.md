@@ -2,7 +2,7 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning per [SemVer](https://semver.org/).
 
-## [4.5.0] - 2026-12-13
+## [4.5.0] - 2026-12-14
 
 ### Added
 - **Extend a live temporary HTTP token by a chosen time in one call** (`scripts/oauth.js`, `scripts/panel.js`, `scripts/temp-token-proxy.js`, `scripts/temp-token-cli.js`, `test/temp-token.test.js`, `test/aiobox-contract.test.js`, `docs/feat/security.md`): `POST /api/temp-token/extend` and `akimcp temp-token extend --minutes <n>` take an optional positive whole number of minutes (without it, the 30 min step as before; anything else is refused and changes nothing), the new end still may not pass 7 days from now, and one extension writes one `[security]` line naming the new end. Each entry of `GET /api/temp-tokens` gains `extendMaxMs`, the ms its token can still be extended by now, so a client offers no choice past the cap. `aki__temp_token` keeps the 30 min step and takes no minutes. Tested in `test/temp-token.test.js` and `test/aiobox-contract.test.js`.
