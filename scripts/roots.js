@@ -124,7 +124,34 @@ export function refuseCredentialArgs(args, cwd) {
 
 // A path check alone misses a grep -r, a spilled file or a task log reaching the same bytes; every result passes through provider-registry.js into this filter first, so no route leaks a credential.
 const SECRET_SHAPE = /^[A-Za-z0-9+/=_-]{20,}$/;
-function credentialSecrets({ excludeTempTokens = false } = {}) {
+
+// Every result passes here, so the files are read again only when one of them changes (docs/plan/done/core-io-concurrency-hardening.md P2). The key is each file's size, inode, mtime and ctime in nanoseconds, so a roll, a rename-over or a delete changes it; a stat that fails for any reason but a missing file gives no key, and the files are read, never a stale set used (fail closed).
+const secretsCache = new Map(); // `${excludeTempTokens}` → { key, secrets }
+function credentialKey() {
+  const parts = [];
+  for (const file of [...CREDENTIAL_FILES, INSTANCE_LOCK_PATH]) {
+    let st;
+    try {
+      st = fs.statSync(file, { bigint: true });
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return null;
+      parts.push('-');
+      continue;
+    }
+    parts.push(`${st.size}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}`);
+  }
+  return parts.join('|');
+}
+function credentialSecrets(options = {}) {
+  const slot = String(options.excludeTempTokens === true);
+  const key = credentialKey();
+  const cached = secretsCache.get(slot);
+  if (key !== null && cached?.key === key) return cached.secrets;
+  const secrets = readCredentialSecrets(options);
+  if (key !== null) secretsCache.set(slot, { key, secrets });
+  return secrets;
+}
+function readCredentialSecrets({ excludeTempTokens = false } = {}) {
   const found = new Set();
   const collect = (v) => {
     if (typeof v === 'string') {
@@ -164,7 +191,7 @@ function credentialSecrets({ excludeTempTokens = false } = {}) {
   }
   // instance.json stays readable (AIObox and AIs read its ports and origin), but its token opens the panel (/?t=, x-panel-token), which shows the passphrase and rolls credentials (instance-lock.js).
   try {
-    const { token } = JSON.parse(fs.readFileSync(path.join(USER_DIR, 'instance.json'), 'utf8'));
+    const { token } = JSON.parse(fs.readFileSync(INSTANCE_LOCK_PATH, 'utf8'));
     if (typeof token === 'string' && token.length >= 16) found.add(token);
   } catch {}
   return [...found];

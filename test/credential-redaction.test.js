@@ -52,8 +52,22 @@ const cut = shapeForModel(`${'x'.repeat(SHOWN_HEAD - 10)}${token}${'y'.repeat(30
 assert.ok(cut.startsWith('[output truncated:') && !cut.includes(token.slice(0, 10)), 'no half token survives the cut');
 
 // A handler that throws skips the result pass; its message is redacted before the SDK turns it into the error result.
-const { redactError } = await import('../scripts/roots.js');
+const { redactError, redactText } = await import('../scripts/roots.js');
 assert.equal(redactError(new Error(`Unexpected token in ${token}`)).message, 'Unexpected token in [redacted]');
+
+// The secrets are cached between results, so a roll, written at once and at the same size, must count on the very next result, and a deleted file must drop out.
+const rolled = 'fedcba9876543210'.repeat(4);
+fs.writeFileSync(path.join(dataDir, 'tokens.json'), JSON.stringify({ access: { [rolled]: { exp: 1 } } }));
+assert.equal(redactText(`new ${rolled}`), 'new [redacted]', 'a rolled token is hidden on the next result');
+const tokensFile = path.join(dataDir, 'tokens.json');
+const renamed = `${tokensFile}.tmp`;
+fs.writeFileSync(renamed, JSON.stringify({ access: { [token]: { exp: 1 } } }));
+fs.renameSync(renamed, tokensFile);
+assert.equal(redactText(`back ${token}`), 'back [redacted]', 'an atomic rename-over counts too');
+fs.renameSync(path.join(dataDir, 'passphrase.txt'), path.join(tmp, 'passphrase.moved'));
+assert.equal(redactText(`pass ${passphrase}`), `pass ${passphrase}`, 'a removed credential file no longer feeds the filter');
+fs.renameSync(path.join(tmp, 'passphrase.moved'), path.join(dataDir, 'passphrase.txt'));
+assert.equal(redactText(`pass ${passphrase}`), 'pass [redacted]');
 
 // A project's .env is no akimcp file: its secrets are known by shape, through each tool that reaches them. Fixtures are built at run time so this file reads unredacted.
 const project = path.join(tmp, 'project');

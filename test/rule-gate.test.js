@@ -35,18 +35,19 @@ const brokenGate = createRuleGate({ assemble: async () => { throw new Error('dis
 brokenGate.recordIssued(A);
 assert.equal((await brokenGate.checkReceipt(A)).code, 'RULE_RECEIPT_UNCHECKED', 'rules that cannot be read never let a call through');
 
-// Past MAX_ISSUED (200) the oldest receipt drops out, and a call with it is told so instead of "never issued".
+// Past MAX_ISSUED (1000) the oldest receipt drops out, and a call with it is told so instead of "never issued".
+const MAX_ISSUED = 1000;
 const R = (i) => `sha256:${String(i).padStart(64, '0')}`;
 const evictGate = createRuleGate({ assemble: async ({ workingPath }) => ({ receipt: workingPath }) });
-for (let i = 1; i <= 201; i++) evictGate.recordIssued(R(i), { workingPath: R(i) });
+for (let i = 1; i <= MAX_ISSUED + 1; i++) evictGate.recordIssued(R(i), { workingPath: R(i) });
 assert.equal((await evictGate.checkReceipt(R(1))).code, 'RULE_RECEIPT_EVICTED');
 assert.equal(await evictGate.checkReceipt(R(2)), null);
 evictGate.recordIssued(R(1), { workingPath: R(1) });
 assert.equal(await evictGate.checkReceipt(R(1)), null, 'issued again, it counts again');
 const lruGate = createRuleGate({ assemble: async ({ workingPath }) => ({ receipt: workingPath }) });
-for (let i = 1; i <= 200; i++) lruGate.recordIssued(R(i), { workingPath: R(i) });
+for (let i = 1; i <= MAX_ISSUED; i++) lruGate.recordIssued(R(i), { workingPath: R(i) });
 assert.equal(await lruGate.checkReceipt(R(1)), null);
-lruGate.recordIssued(R(201), { workingPath: R(201) });
+lruGate.recordIssued(R(MAX_ISSUED + 1), { workingPath: R(MAX_ISSUED + 1) });
 assert.equal(await lruGate.checkReceipt(R(1)), null, 'a receipt in use is not the one dropped');
 assert.equal((await lruGate.checkReceipt(R(2))).code, 'RULE_RECEIPT_EVICTED');
 

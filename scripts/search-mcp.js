@@ -1,6 +1,6 @@
 // Whole-tree search MCP tool in one call. The filesystem MCP's search_files returns no directories and times out on a large root.
 import { execFile } from 'node:child_process';
-import { opendirSync } from 'node:fs';
+import { opendir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { resolveUnderRoot, credentialFiles } from './roots.js';
@@ -26,7 +26,8 @@ function toMatcher(query) {
   return (rel) => re.test(scoped ? rel : path.basename(rel));
 }
 
-function walk(base, matches) {
+// Async so one walk over a large root does not hold the event loop: on HTTP every other client's call waits behind a synchronous one (docs/plan/done/core-io-concurrency-hardening.md P1). Same order and result as the synchronous walk it replaced; `for await` closes each handle, also on a throw.
+async function walk(base, matches) {
   const skipped = new Set();
   let unreadable = 0;
   let depthLimitReached = false;
@@ -35,13 +36,12 @@ function walk(base, matches) {
     const [dir, depth] = stack.pop();
     let handle;
     try {
-      handle = opendirSync(dir);
+      handle = await opendir(dir);
     } catch {
       unreadable++;
       continue;
     }
-    let entry;
-    while ((entry = handle.readSync())) {
+    for await (const entry of handle) {
       const full = path.join(dir, entry.name);
       const isDir = entry.isDirectory();
       matches(full, isDir);
@@ -50,7 +50,6 @@ function walk(base, matches) {
       else if (depth >= MAX_DEPTH) depthLimitReached = true;
       else stack.push([full, depth + 1]);
     }
-    handle.closeSync();
   }
   return { skipped, unreadable, depthLimitReached };
 }
@@ -68,11 +67,11 @@ const GREP_TIMEOUT_MS = 30_000;
 const GREP_MAX_BUFFER = 4 * 1024 * 1024;
 const GREP_ERROR_LINES_SHOWN = 3;
 
-function findPath(query, from, limit) {
+async function findPath(query, from, limit) {
   const base = resolveUnderRoot(from);
   const test = toMatcher(query);
   const found = [];
-  const scope = walk(base, (full, isDir) => {
+  const scope = await walk(base, (full, isDir) => {
     const rel = path.relative(base, full);
     if (test(rel)) found.push(isDir ? `${full}${path.sep}` : full);
   });
@@ -135,9 +134,9 @@ export function register(server) {
         limit: z.number().optional(),
       },
     },
-    ({ query, path: from, limit }) => {
+    async ({ query, path: from, limit }) => {
       try {
-        return ok(findPath(query, from, limit ?? DEFAULT_LIMIT));
+        return ok(await findPath(query, from, limit ?? DEFAULT_LIMIT));
       } catch (e) {
         return fail(e);
       }

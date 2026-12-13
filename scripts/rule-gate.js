@@ -13,7 +13,8 @@ const SS_ARG = 'ss';
 // No description: SS_STEP in the rule says what it is, and a description here would repeat on every acting tool.
 const ssSchema = z.string().optional();
 export const RECEIPT_RE = /^sha256:[a-f0-9]{64}$/;
-const MAX_ISSUED = 200;
+// Room for many repos and file types at once before a chat is asked to reload (docs/plan/done/core-io-concurrency-hardening.md P5); each entry is a few short strings.
+const MAX_ISSUED = 1000;
 const receiptSchema = z.string().optional().describe(`required: sha256:… receipt from ${served('akidevrule_context')}`);
 
 const SHOWN_MS = 10_000;
