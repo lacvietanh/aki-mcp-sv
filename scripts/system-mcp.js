@@ -203,7 +203,7 @@ export function register(server, options = {}) {
       title: 'Temporary HTTP Token Lifecycle',
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
       description:
-        'Manage 4h temporary HTTP tokens (op="list"|"mint"|"extend"|"revoke"|"revoke_self"). Named tokens help identify web chats. A temp-token caller can only list or revoke_self its own token.',
+        'Manage 4h temporary HTTP tokens (op="list"|"mint"|"extend"|"revoke"|"revoke_self"); extend adds 30 min, up to 7 days out. A temp-token caller can only list or revoke_self its own token.',
       inputSchema: {
         op: z.enum(['list', 'mint', 'extend', 'revoke', 'revoke_self']).describe('operation to run'),
         name: z.string().optional().describe('token name (optional on mint, or target selector on extend/revoke)'),

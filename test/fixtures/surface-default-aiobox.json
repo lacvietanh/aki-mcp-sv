@@ -1158,7 +1158,7 @@
       {
         "name": "aki__temp_token",
         "title": "Temporary HTTP Token Lifecycle",
-        "description": "Manage 4h temporary HTTP tokens (op=\"list\"|\"mint\"|\"extend\"|\"revoke\"|\"revoke_self\"). Named tokens help identify web chats. A temp-token caller can only list or revoke_self its own token.",
+        "description": "Manage 4h temporary HTTP tokens (op=\"list\"|\"mint\"|\"extend\"|\"revoke\"|\"revoke_self\"); extend adds 30 min, up to 7 days out. A temp-token caller can only list or revoke_self its own token.",
         "inputSchema": {
           "type": "object",
           "properties": {
