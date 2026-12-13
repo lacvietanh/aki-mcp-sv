@@ -1,5 +1,5 @@
 # Connecting to AkiMCP over HTTP
-> Guide rev 3 · AkiMCP 4.4+
+> Guide rev 4 · AkiMCP 4.4+
 
 Connect an HTTP chat client to the owner's AkiMCP server with a temporary token.
 
@@ -11,7 +11,7 @@ MCP_URL: https://<owner-host>/mcp
 TOKEN: <temporary token>
 NAME: <optional token name — omitted when unnamed>
 ````
-`TOKEN` defaults to 4h (owner may extend in panel); ends on revoke, expiry, or restart.
+`TOKEN` defaults to 4h (owner may extend in panel); ends on revoke, expiry, or a full roll (older servers also end it on restart).
 
 ## 1. Token & state storage (security lock)
 - Never print `TOKEN` in chat, commits, URLs, logs, CLI `argv`, or public output, and **never write `TOKEN` or `token.json` inside an app or repo workspace** (dev servers serve workspace files; Export/Share/Deploy bundles them).
@@ -107,6 +107,6 @@ elif cmd == "revoke":
 | connection error | server/tunnel down | tell owner; no retry loop |
 
 ## 4. Revoke
-Only when the owner says the work is done (never on compaction or transient errors):
+Only when the owner says the work is done (never on compaction or transient errors), and never a token shared with others (delete only your own state):
 - **`DELETE`:** `python3 /tmp/akimcp/akimcp.py revoke` (or `curl -sS -f -A 'akimcp-client/1.0' -X DELETE "$MCP_URL" -H "Authorization: Bearer $TOKEN" && rm -rf /tmp/akimcp`). `2xx`/`401` → delete `token.json` and helper; on network error ask owner to click **Revoke** in panel first.
 - **POST-only (4.3.0+):** `aki__temp_token` `{"op":"revoke_self","receipt":"sha256:<64 hex>"}`, then delete `token.json` and helper.

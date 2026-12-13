@@ -247,7 +247,7 @@ try {
 
   const kickoffLead = tempTokenKickoff({ mcpUrl: 'https://x/mcp', token: 't' }).split('\n')[0];
   for (const snippet of [
-    '> Guide rev 3 · AkiMCP 4.4+',
+    '> Guide rev 4 · AkiMCP 4.4+',
     kickoffLead,
     `GUIDE: ${GUIDE_URL}`,
     'never write `TOKEN` or `token.json` inside an app or repo workspace',
@@ -262,6 +262,7 @@ try {
     'never scan other `/tmp/*` files',
     '{"workingPath":"/abs/path/to/repo"}',
     '"op":"revoke_self"',
+    'never a token shared with others',
   ]) {
     assert.ok(guideText.includes(snippet), `guide mcp-http.md missing: ${snippet}`);
   }

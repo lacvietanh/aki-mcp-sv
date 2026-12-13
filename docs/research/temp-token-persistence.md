@@ -1,7 +1,7 @@
 # Temporary Token Restart Persistence — Research & Change Record
 
 - **Date:** 2026-12-12
-- **Status:** Implemented on working tree (verified via `node test/temp-token.test.js`; awaiting commit/review)
+- **Status:** Implemented in commit `67fb102` (unreleased; CHANGELOG [Unreleased]), tested in `test/temp-token.test.js`
 - **Boundary check:** Core credential lifecycle & operational reliability in `aki-mcp-sv` (`CLAUDE.md § Stable core`: zero AIObox-specific logic or tool-surface additions; applies generically to every HTTP temporary-token caller).
 
 ## 1. Context & Problem Statement
@@ -76,5 +76,5 @@ At the same time, persisting temporary tokens cannot weaken the existing securit
 
 - **Automated verification:** `node test/temp-token.test.js` (isolated temp `AKI_MCP_DATA_DIR`, zero writes to live `~/.aki/mcpsv/`).
 - **Operational notes for future work in `aki-mcp-sv`:**
-  - `temp-tokens.json` is now part of `CREDENTIAL_FILES`; any caching layer added to `credentialSecrets()` (see `docs/plan/core-io-concurrency-hardening.md`) must include `TEMP_TOKENS_PATH` in its `size:mtimeMs` invalidation key and honor the `excludeTempTokens` option.
+  - `temp-tokens.json` is now part of `CREDENTIAL_FILES`; the cache added to `credentialSecrets()` (`docs/plan/done/core-io-concurrency-hardening.md` P2) keys on every credential file, `TEMP_TOKENS_PATH` included, by size, inode and nanosecond mtime and ctime, and keeps one slot per `excludeTempTokens` value.
   - Hard-rolling the main access token (`rotateAccessToken({ revokeRefresh: true })`) intentionally revokes and scrubs all persisted temporary tokens.
