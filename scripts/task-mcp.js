@@ -32,7 +32,7 @@ function loadTasks() {
 
 const MAX_FINISHED_TASKS = 100;
 
-// Bounds tasks.json by trimming finished records, oldest first. A live task stays whatever its age: once dropped it is invisible to list and cannot be stopped (docs/plan/done/task-lifecycle-dec12.md T1).
+// Trims finished records, oldest first; a live task stays, or list and stop could no longer reach it (docs/plan/done/task-lifecycle-dec12.md T1).
 export function pruneTasks(tasks) {
   const entries = Object.entries(tasks);
   if (entries.length <= MAX_FINISHED_TASKS) return tasks;
@@ -89,11 +89,43 @@ export function killProcessGroup(pid, signal = 'SIGTERM') {
   killer(pid, signal);
 }
 
+// POSIX: a task leads its own group, and a group id is never reused while any member lives, so once the leader is gone a group we may signal is its children.
+const GROUP_ALIVE = {
+  win32: (pid) => pidAlive(pid),
+  posix: (pid) => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+};
+const groupAlive = (pid) => (GROUP_ALIVE[process.platform] || GROUP_ALIVE.posix)(pid);
+
+// A start time that differs from the recorded one means the pid now names another process.
+const PROCESS_START = {
+  win32: () => null,
+  posix: (pid) => {
+    const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+    return (ps.status === 0 && ps.stdout.trim()) || null;
+  },
+};
+const processStart = (pid) => (PROCESS_START[process.platform] || PROCESS_START.posix)(pid);
+
+// A dead leader with a live group leaves only its own children behind; a live leader counts only while running and still the process that was started.
+function taskAlive(task) {
+  if (!pidAlive(task.pid)) return groupAlive(task.pid);
+  if (task.status !== 'running') return false;
+  const started = task.pidStart && processStart(task.pid);
+  return !started || started === task.pidStart;
+}
+
 const STOP_GRACE_MS = 2000;
 
 async function exitedWithin(pid, ms) {
   const deadline = Date.now() + ms;
-  while (pidAlive(pid)) {
+  while (groupAlive(pid)) {
     if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -300,9 +332,11 @@ export async function startBackgroundProcess({
 
   child.unref();
 
+  const pidStart = processStart(pid);
   const record = {
     taskId,
     pid,
+    ...(pidStart ? { pidStart } : {}),
     command,
     bin,
     ...(storeArgs ? { args } : {}),
@@ -333,8 +367,9 @@ export async function startBackgroundProcess({
     try {
       const currentTasks = loadTasks();
       const current = currentTasks[taskId];
-      if (current && current.status === 'running') {
-        current.status = code === 0 ? 'completed' : 'exited';
+      // A stop may have saved `stopped` before this exit was reaped; the exit is still recorded.
+      if (current && (current.status === 'running' || current.status === 'stopped')) {
+        if (current.status === 'running') current.status = code === 0 ? 'completed' : 'exited';
         current.exitCode = code;
         current.exitSignal = signal;
         if (current.kind === 'agy' && !current.agySummaryExtracted) {
@@ -453,12 +488,13 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
   }
 
   if (action === 'stop') {
-    const alive = task.status === 'running' && pidAlive(task.pid);
+    const alive = taskAlive(task);
     const outcome = alive ? await stopVerified(task.pid) : { exited: true };
-    // A process that outlived SIGKILL stays `running`, so list still shows it and stop can be tried again.
-    if (outcome.exited) {
-      task.status = 'stopped';
-      saveTask(task);
+    // Re-read: the exit handler may have saved exitCode/exitSignal during the wait. A process that outlived SIGKILL stays `running`, so stop can be tried again.
+    const current = loadTasks()[taskId];
+    if (outcome.exited && current && (alive || current.status === 'running')) {
+      current.status = 'stopped';
+      saveTask(current);
     }
     return {
       taskId,

@@ -17,6 +17,9 @@ import {
 } from '../scripts/task-mcp.js';
 import { pidAlive } from '../scripts/pid-alive.js';
 import { readSettings, writeSettings } from '../scripts/allowlist.js';
+import { USER_DIR } from '../scripts/userdata.js';
+
+const TASKS_FILE = path.join(USER_DIR, 'tasks.json');
 
 async function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -157,9 +160,12 @@ async function runTests() {
     assert.equal(stopRes.exited, true, 'stop reports a confirmed exit');
 
     await waitFor(() => !pidAlive(longTask.pid), 'the stopped process exit');
-    const afterStopStatus = await taskManage({ action: 'status', taskId: stopTestId });
-    assert.equal(afterStopStatus.alive, false);
-    assert.equal(afterStopStatus.status, 'stopped');
+    const afterStopStatus = await waitFor(async () => {
+      const status = await taskManage({ action: 'status', taskId: stopTestId });
+      return 'exitSignal' in status && status;
+    }, 'the exit record');
+    // The exit is recorded whether the stop or the exit handler saved first.
+    assert.deepEqual([afterStopStatus.alive, afterStopStatus.status, afterStopStatus.exitSignal], [false, 'stopped', process.platform === 'win32' ? null : 'SIGTERM']);
 
     await taskManage({ action: 'delete', taskId: stopTestId });
   } finally {
@@ -167,29 +173,73 @@ async function runTests() {
     writeSettings(settings);
   }
 
-  // 8b. A task that ignores SIGTERM is escalated to SIGKILL, and stop reports it exited only once it has.
-  if (process.platform !== 'win32') {
-    const stubbornId = `test_stubborn_${Date.now()}`;
-    writeSettings({ ...settings, shell: { ...settings.shell, allowlist: { added: [['node', '-v', '-e']] } } });
-    let stubborn = null;
+  // 8b-8d. Process groups and signals, POSIX only.
+  const posixOnly = process.platform === 'win32' ? 'POSIX process groups and signals' : false;
+  const withNodeE = async (body) => {
+    const saved = readSettings();
+    writeSettings({ ...saved, shell: { ...saved.shell, allowlist: { added: [['node', '-v', '-e']] } } });
     try {
-      stubborn = await taskStart({ command: `node -e "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)"`, taskId: stubbornId });
-      await waitFor(async () => String(await taskManage({ action: 'tail_logs', taskId: stubbornId })).includes('ready'), 'the SIGTERM handler');
-      const res = await taskManage({ action: 'stop', taskId: stubbornId });
-      assert.equal(res.exited, true);
-      assert.equal(res.escalated, 'SIGKILL');
-      assert.equal(pidAlive(stubborn.pid), false);
-      await taskManage({ action: 'delete', taskId: stubbornId });
+      await body();
     } finally {
-      if (stubborn) try { process.kill(-stubborn.pid, 'SIGKILL'); } catch {}
-      writeSettings(settings);
+      writeSettings(saved);
     }
-  }
+  };
+  const logOf = async (taskId) => String(await taskManage({ action: 'tail_logs', taskId }));
+
+  // Awaited: each changes the allowlist and the task store the steps below also use.
+  await test('stop escalates a task that ignores SIGTERM to SIGKILL and reports the exit only once it happened', { skip: posixOnly }, () => withNodeE(async () => {
+    const id = `test_stubborn_${Date.now()}`;
+    let started = null;
+    try {
+      started = await taskStart({ command: `node -e "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)"`, taskId: id });
+      await waitFor(async () => (await logOf(id)).includes('ready'), 'the SIGTERM handler');
+      const res = await taskManage({ action: 'stop', taskId: id });
+      assert.deepEqual([res.exited, res.escalated], [true, 'SIGKILL']);
+      // An exited process may linger a moment as a zombie until it is reaped.
+      await waitFor(() => !pidAlive(started.pid), 'the killed task reaped', 1000);
+      await taskManage({ action: 'delete', taskId: id });
+    } finally {
+      if (started) try { process.kill(-started.pid, 'SIGKILL'); } catch {}
+    }
+  }));
+
+  await test('stop waits on the whole process group, so a child that outlives its parent is killed too', { skip: posixOnly }, () => withNodeE(async () => {
+    const id = `test_orphan_${Date.now()}`;
+    let started = null;
+    try {
+      started = await taskStart({ command: `node -e "const c = require('child_process').spawn(process.execPath, ['-e', 'process.on(process.argv[1], () => {}); console.log(process.argv[1]); setInterval(() => {}, 1000)', 'SIGTERM'], { stdio: ['ignore', 'inherit', 'ignore'] }); console.log('child ' + c.pid); setInterval(() => {}, 1000)"`, taskId: id });
+      const log = await waitFor(async () => { const text = await logOf(id); return /child \d+/.test(text) && text.includes('SIGTERM') && text; }, 'the child and its SIGTERM handler');
+      const childPid = Number(/child (\d+)/.exec(log)[1]);
+      const res = await taskManage({ action: 'stop', taskId: id });
+      assert.deepEqual([res.exited, res.escalated], [true, 'SIGKILL'], 'the parent dies on SIGTERM; its child holds the group open until SIGKILL');
+      await waitFor(() => !pidAlive(childPid), 'the killed child reaped', 1000);
+      await taskManage({ action: 'delete', taskId: id });
+    } finally {
+      if (started) try { process.kill(-started.pid, 'SIGKILL'); } catch {}
+    }
+  }));
+
+  await test('stop leaves alone a pid whose start time no longer matches the task record', { skip: posixOnly }, () => withNodeE(async () => {
+    const id = `test_reused_${Date.now()}`;
+    let started = null;
+    try {
+      started = await taskStart({ command: 'node -e "setInterval(() => {}, 1000)"', taskId: id });
+      const tasks = JSON.parse(fs.readFileSync(TASKS_FILE, 'utf8'));
+      assert.match(tasks[id].pidStart, / \d{4}$/, 'the record keeps the start time ps reports');
+      tasks[id].pidStart = 'Thu Jan  1 00:00:00 1970';
+      fs.writeFileSync(TASKS_FILE, JSON.stringify(tasks));
+      const res = await taskManage({ action: 'stop', taskId: id });
+      assert.deepEqual([res.wasAlive, pidAlive(started.pid)], [false, true], 'a process now under that pid is never signalled');
+    } finally {
+      if (started) try { process.kill(-started.pid, 'SIGKILL'); } catch {}
+      if (started) await waitFor(() => !pidAlive(started.pid), 'the killed task exit').then(() => taskManage({ action: 'delete', taskId: id })).catch(() => {});
+    }
+  }));
 
   // 9. Test task_manage: list
   const listResult = await taskManage({ action: 'list' });
   const found = listResult.find((t) => t.taskId === testId);
-  assert.ok(found, 'Task must appear in task list');
+  assert.deepEqual([found?.command, found?.status, found?.alive], ['node -v', 'completed', false], 'the finished task is listed as it ended');
 
   // 10. Test task_manage: delete
   const delResult = await taskManage({ action: 'delete', taskId: testId });
