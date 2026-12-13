@@ -113,7 +113,11 @@ export const acceptChatFile = (p) => acceptSessionPath(p) ?? acceptSeatPath(p);
 // v2 D1, D2: the frontmatter keys and headings a new ss is expected to carry.
 const SHAPE_KEYS = ['status', 'repo', 'chat', 'started', 'parent', 'successor', 'room', 'plan', 'transcript'];
 const SHAPE_HEADINGS = ['Now', 'Asked', 'Next', 'Decisions', 'Open', 'Files', 'Log'];
-const SHAPE_LINE = /^ss file written: .* · shape(?: (ok)|: missing (.+))$/m;
+const SHAPE_LINE = /^ss file written: .* · shape(?: (ok)|: missing ([^·]+?))(?: · .*)?$/m;
+// Past this an ss is cut short on some web clients, so the write line says so (pinned note task-1797164670766 (b)).
+const SS_SIZE_WARN = 35 * 1024;
+// An Open bullet that says nothing is open, or is ticked off, is not an open item.
+const CLOSED_ITEM = /^(?:\[x\]|done\b|\(none\)$|none$|không có$|—$|-$)/i;
 
 // v2 D6: what an ss lacks of the frontmatter keys and headings, as written (`status`, `## Now`); empty when it has them all. A v1 file is reported, never refused.
 export function shapeOf(text) {
@@ -124,10 +128,54 @@ export function shapeOf(text) {
   return [...SHAPE_KEYS.filter((k) => !keys.has(k)), ...SHAPE_HEADINGS.filter((h) => !heads.has(h)).map((h) => `## ${h}`)];
 }
 
-// v2 D6: the end of the write-time line, a fact about the file just written.
+// The frontmatter value of `parent`, or null when there is none (`null`, `~`, empty).
+function parentOf(text) {
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+  const close = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+  const raw = lines.slice(1, close < 0 ? 1 : close).map((l) => /^parent:\s*(.*?)\s*$/.exec(l)?.[1]).find((v) => v !== undefined);
+  const value = raw?.replace(/^(['"])(.*)\1$/, '$2');
+  return value && !/^(?:null|~|none|-)$/i.test(value) ? value : null;
+}
+
+// The open bullets under `## Open`, without their marker and checkbox.
+function openItems(text) {
+  const items = [];
+  let inOpen = false;
+  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    const head = /^## (.*\S)\s*$/.exec(line)?.[1];
+    if (head !== undefined) { inOpen = head === 'Open'; continue; }
+    const item = inOpen && /^\s*[-*]\s+(.*\S)\s*$/.exec(line)?.[1];
+    if (!item || CLOSED_ITEM.test(item)) continue;
+    items.push(item.replace(/^\[ \]\s*/, ''));
+  }
+  return items;
+}
+
+// A handoff loses an item when the successor does not carry it: the parent's open items this file does not repeat. Reads the parent, never writes it; a parent that cannot be read is named, never thrown.
+function parentNote(text) {
+  const parent = parentOf(text);
+  if (!parent) return null;
+  const file = acceptChatFile(parent);
+  if (!file) return 'parent is not an ss path';
+  let parentText;
+  try {
+    parentText = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    return e.code === 'ENOENT' ? 'parent missing' : 'parent unreadable';
+  }
+  const dropped = openItems(parentText).filter((item) => !String(text).includes(item)).length;
+  return dropped ? `parent open: ${dropped} item(s) not in this ss` : null;
+}
+
+// v2 D6: the end of the write-time line, facts about the file just written: its shape, then, only when they apply, its size past SS_SIZE_WARN and the parent's open items it does not carry.
 export function shapeNote(text) {
   const missing = shapeOf(text);
-  return missing.length ? `shape: missing ${missing.join(', ')}` : 'shape ok';
+  const notes = [missing.length ? `shape: missing ${missing.join(', ')}` : 'shape ok'];
+  const bytes = Buffer.byteLength(String(text), 'utf8');
+  if (bytes > SS_SIZE_WARN) notes.push(`size: ${(bytes / 1024).toFixed(1)} KB (> 35 KB — rotate ss)`);
+  const parent = parentNote(text);
+  if (parent) notes.push(parent);
+  return notes.join(' · ');
 }
 
 // v2 D6: the call log's `ssShape`, read back from that same result line (no file read): `ok`, how many pieces were missing, or undefined when the result carries no shape.

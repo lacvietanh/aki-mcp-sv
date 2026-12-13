@@ -1,6 +1,6 @@
 # Session file (ss)
 
-> updated 2026-12-01 · v4.4.0
+> updated 2026-12-13 · v4.4.0
 
 One Markdown file per chat that holds where its work stands, so a successor, another client or the same chat after a compaction resumes without the owner re-explaining. AkiMCP names the file and reports on it; only the chat writes it. Decided in `plan/done/ss-session-file.md` (v1 and v2).
 
@@ -98,7 +98,7 @@ Inside an `/akiflow` council room the seat file `<room>/<seat>.md` is the seat's
 
 All of these are facts about a file, never orders.
 
-- **On a write**: a `write_file` or `edit_file` of an ss ends with `ss file written: <path> · shape ok`, or `· shape: missing <keys and headings>` naming each missing frontmatter key and heading. The write always succeeds (`scripts/filesystem-mcp.js`).
+- **On a write**: a `write_file` or `edit_file` of an ss ends with `ss file written: <path> · shape ok`, or `· shape: missing <keys and headings>` naming each missing frontmatter key and heading. Two more facts follow only when they apply (unreleased): `· size: <N.N> KB (> 35 KB — rotate ss)` past 35 KB, where some web clients cut a file short, and, when `parent:` names a file, `· parent open: <M> item(s) not in this ss` (open bullets under the parent's `## Open` this file does not repeat; ticked, `DONE`, `(none)` and `không có` lines do not count), `· parent missing`, `· parent unreadable` or `· parent is not an ss path`. The parent is read, never written. The write always succeeds (`scripts/filesystem-mcp.js`, `shapeNote` in `scripts/session-file.js`); the call log's `ssShape` still reads the shape part.
 - **On an acting call**: acting tools take an optional `ss` beside `receipt`. When the call did not write that file itself, the result ends with `ss: <path> · not created yet` (file missing) or `ss: <path> · last written N min ago` (15 minutes or more behind); an invalid `ss` gets `ss: not an ss path, ignored` (`scripts/rule-gate.js`). A seat file counts as an ss here.
 - **In the call log** (`tool-calls.jsonl`, `scripts/tool-call-log.js`): gated calls carry `ss` (a valid ss or seat file was passed) and `ssAge` (minutes since its last write, `-1` when missing, `null` on any other read error); context calls carry `ssState` (`new`, `kept`, `moved`, `council`, `ignored`, `unavailable`); ss writes carry `ssShape` (`ok` or the count missing). No path is logged.
 

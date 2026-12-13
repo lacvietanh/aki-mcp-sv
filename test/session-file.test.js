@@ -191,4 +191,23 @@ test('the write-time note and the call log field are one format, written and rea
   assert.equal(shapeFromResult(undefined), undefined);
 });
 
+test('the write-time note adds the size past 35 KB and the parent open items a successor does not carry, and the log still reads the shape', () => {
+  const head = (parent) => `---\nstatus: active\nparent: ${parent}\n---\n# t\n## Open\n`;
+  assert.equal(shapeNote(head('null')), shapeNote(head('null')).split(' · ')[0], 'no parent and a small file: the shape alone');
+  const big = shapeNote(`${head('~')}${'x'.repeat(36 * 1024)}`);
+  assert.match(big, / · size: 36\.\d KB \(> 35 KB — rotate ss\)$/);
+  assert.equal(shapeFromResult(`ss file written: /p · ${big}`), shapeOf(head('~')).length, 'the call log still counts what is missing');
+  assert.equal(shapeFromResult('ss file written: /p · shape ok · parent missing'), 'ok');
+
+  const parent = path.join(SS_DIR, 'handoff', '2026.10.24-1812-old.md');
+  assert.match(shapeNote(head(parent)), / · parent missing$/);
+  assert.match(shapeNote(head('/etc/hosts')), / · parent is not an ss path$/, 'any other file is never read');
+  fs.mkdirSync(path.dirname(parent), { recursive: true });
+  fs.writeFileSync(parent, '---\nstatus: handed-off\n---\n## Open\n- [ ] ship the guide\n- DONE(1) closed\n- [x] done item\n- (none)\n* check the canary\n## Log\n- not an open item\n');
+  assert.match(shapeNote(head(parent)), / · parent open: 2 item\(s\) not in this ss$/);
+  assert.match(shapeNote(`${head(`"${parent}"`)}- ship the guide\n`), / · parent open: 1 item\(s\) not in this ss$/, 'a carried item counts as carried; a quoted path is read');
+  assert.equal(shapeNote(`${head(parent)}- ship the guide\n- check the canary\n`).includes(' · parent'), false, 'every item carried: nothing said');
+  assert.equal(fs.readFileSync(parent, 'utf8').includes('ship the guide'), true, 'the parent is never written');
+});
+
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
