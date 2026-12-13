@@ -26,7 +26,7 @@ function toMatcher(query) {
   return (rel) => re.test(scoped ? rel : path.basename(rel));
 }
 
-// Async so one walk over a large root does not hold the event loop: on HTTP every other client's call waits behind a synchronous one (docs/plan/done/core-io-concurrency-hardening.md P1). Same order and result as the synchronous walk it replaced; `for await` closes each handle, also on a throw.
+// Async so a walk over a large root never holds up other clients' calls (docs/plan/done/core-io-concurrency-hardening.md P1); `for await` closes each handle, also on a throw.
 async function walk(base, matches) {
   const skipped = new Set();
   let unreadable = 0;
