@@ -125,7 +125,7 @@ export function refuseCredentialArgs(args, cwd) {
 // A path check alone misses a grep -r, a spilled file or a task log reaching the same bytes; every result passes through provider-registry.js into this filter first, so no route leaks a credential.
 const SECRET_SHAPE = /^[A-Za-z0-9+/=_-]{20,}$/;
 
-// Every result passes here, so the files are read again only when one of them changes (docs/plan/done/core-io-concurrency-hardening.md P2). The key is each file's size, inode, mtime and ctime in nanoseconds, so a roll, a rename-over or a delete changes it; a stat that fails for any reason but a missing file gives no key, and the files are read, never a stale set used (fail closed).
+// Read again only when a file's size, inode or ns times change; a failed stat reads them, never a stale set (docs/plan/done/core-io-concurrency-hardening.md P2).
 const secretsCache = new Map(); // `${excludeTempTokens}` → { key, secrets }
 function credentialKey() {
   const parts = [];
