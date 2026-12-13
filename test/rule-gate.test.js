@@ -191,7 +191,7 @@ assert.equal(withBlock.length, 1, `one of three calls made together carries the 
 assert.match(text(withBlock[0]), /# r3 rule/);
 const pointers = together.filter((r) => r !== withBlock[0]);
 const rec3 = newReceipt(withBlock[0]);
-assert.ok(rec3);
+assert.match(rec3, /^sha256:[a-f0-9]{64}$/, 'the result with the rules names a new receipt');
 for (const r of pointers) {
   assert.equal(r.content.length, 1);
   assert.doesNotMatch(text(r), /# r3 rule/);
@@ -310,7 +310,7 @@ assert.equal(fullPush.content[1].text.includes('NEVER_LEAK_THIS_AUTH_SECRET'), f
 assert.equal(compactPush.content.length, 1);
 assert.match(compactPush.content[0].text, /went with another call a moment ago/);
 const recAlpha = newReceipt(fullPush);
-assert.ok(recAlpha);
+assert.match(recAlpha, /^sha256:[a-f0-9]{64}$/, 'the push names a new receipt');
 assert.equal(newReceipt(compactPush), recAlpha, 'both concurrent calls receive the exact same covering receipt');
 const retryAlpha = await gatedExtra({ target: 'alpha', receipt: recAlpha });
 assert.equal(text(retryAlpha), 'ran:alpha');
