@@ -8,7 +8,7 @@ import { PROJECT_FILES } from './rule-context.js';
 import { served } from './mcp-name.js';
 
 // Input names the tools use for a path they touch; a relative path is skipped (its base differs per tool).
-const PATH_KEYS = ['path', 'paths', 'cwd', 'workdir', 'workingPath', 'source', 'destination', 'directory', 'dir', 'root', 'file', 'files'];
+const PATH_KEYS = ['path', 'paths', 'cwd', 'workdir', 'workingPath', 'repoPath', 'dbPath', 'source', 'destination', 'directory', 'dir', 'root', 'file', 'files'];
 // The subset naming a file the call writes: a cwd or directory says where it runs, not which file type it writes.
 const FILE_KEYS = ['path', 'paths', 'source', 'destination', 'file', 'files'];
 const MAX_RULE_BYTES = 32 * 1024;

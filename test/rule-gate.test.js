@@ -330,6 +330,61 @@ assert.equal(text(await gatedExtra({ target: 'throw', receipt: recAlphaBeta })),
 fs.writeFileSync(guideA, '# alpha provider guide v2\n');
 assert.match(text(await gatedExtra({ target: 'alpha', receipt: recAlphaBeta })), /^RULE_RECEIPT_STALE:/);
 
+// aki__git with repoPath loads that repository's CLAUDE.md via PATH_KEYS.
+const { execFileSync } = await import('node:child_process');
+const gitRepo = path.join(tmp, 'git-repo');
+fs.mkdirSync(gitRepo, { recursive: true });
+execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: gitRepo });
+fs.writeFileSync(path.join(gitRepo, 'CLAUDE.md'), '# git repo rule\n');
+const gitRes = await client.callTool({ name: 'aki__git', arguments: { op: 'status', repoPath: gitRepo } });
+assert.equal(gitRes.isError ?? false, false);
+assert.equal(gitRes.content.length, 2, 'aki__git with repoPath appends the rule files line');
+assert.match(gitRes.content[1].text, new RegExp(`Rule files applying to this path .*${path.join(gitRepo, 'CLAUDE.md').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(sha256 [a-f0-9]{12}\\)`));
+
+// Long-session re-anchor (default 90 min, configurable via recheckMs / AKIMCP_RULE_RECHECK_MS, 0 disables).
+let recheckClock = 1_000_000;
+const recheckTarget = path.join(tmp, 'recheck.txt');
+const longReceipt = (await client.callTool({ name: 'aki__akidevrule_context', arguments: { workingPath: tmp } })).structuredContent.receipt;
+// Use a dedicated clock-controlled gate sharing the real assembler, plus testing AKIMCP_RULE_RECHECK_MS=0.
+const ranRecheck = [];
+const recheckGate = createRuleGate({
+  now: () => recheckClock,
+  assemble: async () => ({ receipt: longReceipt, sources: [{ path: path.join(tmp, 'CLAUDE.md'), sha256: '1234567890abcdef' }] }),
+});
+recheckGate.recordIssued(longReceipt, { workingPath: tmp, mode: 'effective' });
+const gatedRecheck = recheckGate.gate(async (own) => { ranRecheck.push(own.step); return { content: [{ type: 'text', text: `ran:${own.step}` }] }; }, true);
+assert.equal(text(await gatedRecheck({ step: 1, receipt: longReceipt })), 'ran:1');
+recheckClock += 89 * 60_000;
+assert.equal(text(await gatedRecheck({ step: 2, receipt: longReceipt })), 'ran:2', 'under 90 min passes without re-anchor');
+recheckClock += 60_000;
+const reanchored = await gatedRecheck({ step: 3, receipt: longReceipt });
+assert.equal(ranRecheck.length, 2, 'at 90 min the handler does not run yet');
+assert.match(reanchored.content[0].text, new RegExp(`^RULE_PUSH: Not run yet: rules re-anchor after long session \\(90 min since last check\\)\\. Call again with receipt=${longReceipt}\\.$`));
+assert.match(reanchored.content[1].text, /Core reminder:.*CLAUDE\.md \(sha256 1234567890ab\)/);
+assert.equal(text(await gatedRecheck({ step: 3, receipt: longReceipt })), 'ran:3', 'immediate retry runs once checkedAt refreshed');
+recheckClock += 90 * 60_000;
+assert.match((await gatedRecheck({ step: 4, receipt: longReceipt })).content[0].text, /^RULE_PUSH: Not run yet: rules re-anchor/);
+recheckGate.recordIssued(longReceipt, { workingPath: tmp, mode: 'effective' });
+recheckClock += 89 * 60_000;
+assert.equal(text(await gatedRecheck({ step: 5, receipt: longReceipt })), 'ran:5', 're-calling akidevrule_context resets the re-anchor timer');
+
+const prevRecheckEnv = process.env.AKIMCP_RULE_RECHECK_MS;
+process.env.AKIMCP_RULE_RECHECK_MS = '0';
+try {
+  let disabledClock = 1_000;
+  const disabledGate = createRuleGate({
+    now: () => disabledClock,
+    assemble: async () => ({ receipt: longReceipt, sources: [] }),
+  });
+  disabledGate.recordIssued(longReceipt, { workingPath: tmp, mode: 'effective' });
+  const gatedDisabled = disabledGate.gate(async (own) => ({ content: [{ type: 'text', text: `ok:${own.step}` }] }), true);
+  disabledClock += 10 * 3600_000;
+  assert.equal(text(await gatedDisabled({ step: 1, receipt: longReceipt })), 'ok:1', 'AKIMCP_RULE_RECHECK_MS=0 disables re-anchor');
+} finally {
+  if (prevRecheckEnv === undefined) delete process.env.AKIMCP_RULE_RECHECK_MS;
+  else process.env.AKIMCP_RULE_RECHECK_MS = prevRecheckEnv;
+}
+
 await client.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('rule-gate.test.js: ok');

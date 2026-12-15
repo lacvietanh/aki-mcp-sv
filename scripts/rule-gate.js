@@ -18,7 +18,15 @@ const MAX_ISSUED = 1000;
 const receiptSchema = z.string().optional().describe(`required: sha256:… receipt from ${served('akidevrule_context')}`);
 
 const SHOWN_MS = 10_000;
+const DEFAULT_RECHECK_MS = 90 * 60_000;
 const AGAIN = `call ${served('akidevrule_context')} (without knownReceipt if the rules are no longer in your context), then call this tool again with receipt=<the sha256:… it returns> (a schema of this tool without receipt is stale: reconnect AkiMCP first)`;
+
+function defaultRecheckMs() {
+  const raw = process.env.AKIMCP_RULE_RECHECK_MS;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_RECHECK_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_RECHECK_MS;
+}
 
 // A tool is gated unless it declares it cannot write (readOnlyHint true, the same flag clients use to skip confirmation).
 export const isGated = (config) => config?.annotations?.readOnlyHint !== true;
@@ -39,9 +47,10 @@ function withSsLine(result, ss) {
   return line ? { ...result, content: [...result.content, { type: 'text', text: line }] } : result;
 }
 
-// Isolated receipt/dedup gate instance; production uses the module default below, tests pass custom assemble/now via options.ruleGate.
-export function createRuleGate({ assemble = assembleRuleContext, now = () => Date.now() } = {}) {
-  const issued = new Map(); // receipt → { mode, workingPath, extraFiles }, least recently issued or used first
+// Isolated receipt/dedup gate instance; production uses the module default below, tests pass custom assemble/now/recheckMs via options.ruleGate.
+export function createRuleGate({ assemble = assembleRuleContext, now = () => Date.now(), recheckMs } = {}) {
+  const recheckInterval = typeof recheckMs === 'number' && Number.isFinite(recheckMs) && recheckMs >= 0 ? recheckMs : defaultRecheckMs();
+  const issued = new Map(); // receipt → { mode, workingPath, extraFiles, issuedAt, checkedAt }, least recently issued or used first
   const evicted = new Set(); // receipts dropped from issued past MAX_ISSUED, oldest first: a call with one is told why
   // Calls made together with the same receipt into a project it does not cover: the first result carries the rule file, the others for SHOWN_MS only point at it.
   const shown = new Map(); // `${receipt}|${rule file sha256}` → ms its text went out in a result, oldest first
@@ -52,7 +61,8 @@ export function createRuleGate({ assemble = assembleRuleContext, now = () => Dat
   issued.delete(receipt);
   evicted.delete(receipt);
   const extraFiles = [...new Set(Array.isArray(input.extraFiles) ? input.extraFiles : [])].sort();
-  issued.set(receipt, { mode: input.mode || 'effective', workingPath: input.workingPath ?? null, extraFiles });
+  const t = now();
+  issued.set(receipt, { mode: input.mode || 'effective', workingPath: input.workingPath ?? null, extraFiles, issuedAt: t, checkedAt: t });
   while (issued.size > MAX_ISSUED) {
     const oldest = issued.keys().next().value;
     issued.delete(oldest);
@@ -140,6 +150,16 @@ function claimShown(receipt, files, shaOf) {
       return { content: [
         { type: 'text', text: `RULE_PUSH: Not run yet: rules for this path are below. ${elsewhere}${again}` },
         { type: 'text', text: await rulesBlock(fresh) },
+      ] };
+    }
+    const t = now();
+    if (recheckInterval > 0 && t - entry.checkedAt >= recheckInterval) {
+      const elapsedMin = Math.round((t - entry.checkedAt) / 60_000);
+      entry.checkedAt = t;
+      const active = (current?.sources || []).map((s) => (s.sha256 ? `${s.path} (sha256 ${s.sha256.slice(0, 12)})` : s.path)).join(', ');
+      return { content: [
+        { type: 'text', text: `RULE_PUSH: Not run yet: rules re-anchor after long session (${elapsedMin} min since last check). Call again with receipt=${receipt}.` },
+        { type: 'text', text: `Core reminder: scope strictly to the request, verify before claiming done, keep \`ss\` current, and open replies with \`[RULES]\` naming rules actually read.${active ? ` Active rule files (readable with ${served('read_text_file')}, or call ${served('akidevrule_context')} without knownReceipt): ${active}.` : ` Call ${served('akidevrule_context')} without knownReceipt to reload full rules.`}` },
       ] };
     }
     return withSsLine(await (hadSchema ? handler(own, ...rest) : handler(...rest)), ss);
