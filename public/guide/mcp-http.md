@@ -86,14 +86,14 @@ def ctx(s, wp=None):
   if wp: s["wp"] = wp
   ct, _ = discover(s, refresh=True)
   res, _, txt = tc(s, ct, {k: v for k, v in (("workingPath", wp), ("ss", s.get("ss"))) if v})
-  m = re.search(r"sha256:[0-9a-f]{64}", txt)
-  if m: s["receipt"] = m.group(0)
+  rc = (res.get("structuredContent") or {}).get("receipt") or (re.search(r"sha256:[0-9a-f]{64}", txt) or [None])[0]
+  if rc: s["receipt"] = rc
   ss = ((res.get("structuredContent") or {}).get("ss") or {}).get("path")
   if ss: s["ss"] = ss
   save(s); return txt
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "init":
-  s = hs({"url": os.environ["MCP_URL"], "token": os.environ["TOKEN"], "name": os.environ.get("NAME") or None, "shared": os.environ.get("AKIMCP_SHARED") == "1" or os.environ.get("SHARED_TOKEN") == "1"})
+  s = hs({"url": os.environ["MCP_URL"], "token": os.environ["TOKEN"], "name": os.environ.get("NAME") or None, "shared": os.environ.get("AKIMCP_SHARED") == "1"})
   print(ctx(s, sys.argv[2] if len(sys.argv) > 2 else None))
 elif cmd == "ctx": print(ctx(load(), sys.argv[2] if len(sys.argv) > 2 else None))
 elif cmd == "list":
@@ -116,9 +116,10 @@ elif cmd == "call":
 elif cmd == "clean": clean(); print("local state removed")
 elif cmd == "revoke":
   s = load()
-  if s.get("shared") or os.environ.get("AKIMCP_SHARED") == "1" or os.environ.get("SHARED_TOKEN") == "1": sys.exit("refused: shared token (AKIMCP_SHARED=1); run clean instead")
+  if s.get("shared") or os.environ.get("AKIMCP_SHARED") == "1": sys.exit("refused: shared token (AKIMCP_SHARED=1); run clean instead")
   st, _, b = req(s["url"], s["token"], None, s.get("sid"), "DELETE")
-  if st in (200, 204, 401): clean(); print(f"revoked (HTTP {st}); state removed")
+  if st in (200, 204): clean(); print(f"revoked (HTTP {st}); state removed")
+  elif st == 401: clean(); print("token already invalid (HTTP 401); local state removed")
   else: sys.exit(f"revoke HTTP {st}: {b[:160]}")
 ````
 1-line calls: `python3 /tmp/akimcp/akimcp.py call aki__git '{"op":"status","repoPath":"/path"}'` (`ctx /path` binds a repo; `clean` removes only local files; exit `2` on `RULE_PUSH:`/`RULE_RECEIPT_*` means read the printed rules/context before re-calling).

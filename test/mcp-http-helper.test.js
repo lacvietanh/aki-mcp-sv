@@ -30,7 +30,6 @@ function runPy(helperFile, args, env = {}) {
   return new Promise((resolve) => {
     const childEnv = { ...process.env, ...env };
     if (!('AKIMCP_SHARED' in env)) delete childEnv.AKIMCP_SHARED;
-    if (!('SHARED_TOKEN' in env)) delete childEnv.SHARED_TOKEN;
     execFile('python3', [helperFile, ...args], { timeout: 15_000, env: childEnv }, (err, stdout, stderr) => {
       resolve({
         status: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
@@ -269,6 +268,62 @@ test('revoke preserves files on HTTP 403 self_revoke_disabled and removes files 
     assert.equal(requests.filter((r) => r.method === 'DELETE').length, 2);
     assert.equal(fs.existsSync(tokenFile), false);
     assert.equal(fs.existsSync(helperFile), false);
+  });
+});
+
+test('revoke on HTTP 401 says the token was already invalid and removes local state', { skip: !hasPython3 && 'python3 not available' }, async () => {
+  await withHelperHarness((req, res, parsed) => {
+    if (req.method === 'DELETE') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'unauthorized' }));
+    }
+    if (parsed?.method === 'initialize') return okJson(res, parsed.id, { capabilities: {} }, { 'MCP-Session-Id': 'sid-401' });
+    if (parsed?.method === 'tools/list') return okJson(res, parsed.id, { tools: defaultTools() });
+    if (parsed?.method === 'tools/call') return okJson(res, parsed.id, { content: [{ type: 'text', text: R1 }] });
+    res.writeHead(400).end('unexpected');
+  }, async ({ helperFile, tokenFile, mcpUrl, requests }) => {
+    assert.equal((await runPy(helperFile, ['init'], { MCP_URL: mcpUrl, TOKEN: 'tok-401' })).status, 0);
+    const rev = await runPy(helperFile, ['revoke']);
+    assert.equal(rev.status, 0, rev.stderr);
+    assert.equal(requests.filter((r) => r.method === 'DELETE').length, 1);
+    assert.match(rev.stdout, /token already invalid \(HTTP 401\)/);
+    assert.doesNotMatch(rev.stdout, /revoked/);
+    assert.equal(fs.existsSync(tokenFile), false);
+    assert.equal(fs.existsSync(helperFile), false);
+  });
+});
+
+test('SHARED_TOKEN is no alias of AKIMCP_SHARED: init stores shared=false and revoke still issues DELETE', { skip: !hasPython3 && 'python3 not available' }, async () => {
+  await withHelperHarness((req, res, parsed) => {
+    if (req.method === 'DELETE') return res.writeHead(204).end();
+    if (parsed?.method === 'initialize') return okJson(res, parsed.id, { capabilities: {} }, { 'MCP-Session-Id': 'sid-alias' });
+    if (parsed?.method === 'tools/list') return okJson(res, parsed.id, { tools: defaultTools() });
+    if (parsed?.method === 'tools/call') return okJson(res, parsed.id, { content: [{ type: 'text', text: R1 }] });
+    res.writeHead(400).end('unexpected');
+  }, async ({ helperFile, tokenFile, mcpUrl, requests }) => {
+    assert.equal((await runPy(helperFile, ['init'], { MCP_URL: mcpUrl, TOKEN: 'tok-alias', SHARED_TOKEN: '1' })).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).shared, false);
+    const rev = await runPy(helperFile, ['revoke'], { SHARED_TOKEN: '1' });
+    assert.equal(rev.status, 0, rev.stderr);
+    assert.equal(requests.filter((r) => r.method === 'DELETE').length, 1);
+  });
+});
+
+test('init stores the receipt from structuredContent, not the first sha256 in the text', { skip: !hasPython3 && 'python3 not available' }, async () => {
+  const decoy = `sha256:${'d'.repeat(64)}`;
+  await withHelperHarness((req, res, parsed) => {
+    if (parsed?.method === 'initialize') return okJson(res, parsed.id, { capabilities: {} }, { 'MCP-Session-Id': 'sid-decoy' });
+    if (parsed?.method === 'tools/list') return okJson(res, parsed.id, { tools: defaultTools() });
+    if (parsed?.method === 'tools/call') {
+      return okJson(res, parsed.id, {
+        content: [{ type: 'text', text: `earlier note ${decoy}\ncontext loaded: practical-effective · ${R1}` }],
+        structuredContent: { receipt: R1 },
+      });
+    }
+    res.writeHead(400).end('unexpected');
+  }, async ({ helperFile, tokenFile, mcpUrl }) => {
+    assert.equal((await runPy(helperFile, ['init'], { MCP_URL: mcpUrl, TOKEN: 'tok-decoy' })).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).receipt, R1);
   });
 });
 
