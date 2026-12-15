@@ -141,9 +141,10 @@ try {
   const mintRes = await panelJson('POST', '/api/temp-token', { name: 'contract-chat' });
   assert.equal(mintRes.status, 200);
   assert.equal(mintRes.cacheControl, 'no-store');
-  assert.deepEqual(Object.keys(mintRes.data).sort(), ['expires', 'guideUrl', 'id', 'kickoff', 'mcpUrl', 'name', 'ok', 'token']);
+  assert.deepEqual(Object.keys(mintRes.data).sort(), ['expires', 'guideUrl', 'id', 'kickoff', 'mcpUrl', 'name', 'noSelfRevoke', 'ok', 'token']);
   assert.equal(mintRes.data.ok, true);
   assert.equal(mintRes.data.name, 'contract-chat');
+  assert.equal(mintRes.data.noSelfRevoke, false);
 
   const listRes = await panelJson('GET', '/api/temp-tokens');
   assert.equal(listRes.status, 200);
@@ -151,7 +152,8 @@ try {
   assert.equal(listRes.data.supportsRename, true);
   assert.equal(listRes.data.supportsReveal, true);
   assert.equal(listRes.data.tokens.length, 1);
-  assert.deepEqual(Object.keys(listRes.data.tokens[0]).sort(), ['created', 'expires', 'extendMaxMs', 'id', 'lastAddress', 'lastAgent', 'lastSeen', 'name']);
+  assert.deepEqual(Object.keys(listRes.data.tokens[0]).sort(), ['created', 'expires', 'extendMaxMs', 'id', 'lastAddress', 'lastAgent', 'lastSeen', 'name', 'noSelfRevoke']);
+  assert.equal(listRes.data.tokens[0].noSelfRevoke, false);
   assert.ok(Number.isInteger(listRes.data.tokens[0].extendMaxMs) && listRes.data.tokens[0].extendMaxMs > 0, 'extendMaxMs is the room left under the 7-day cap, in ms');
 
   const renameRes = await panelJson('POST', '/api/temp-token/rename', { id: mintRes.data.id, newName: 'contract-chat-2' });
@@ -162,9 +164,10 @@ try {
   const revealRes = await panelJson('POST', '/api/temp-token/reveal', { id: mintRes.data.id });
   assert.equal(revealRes.status, 200);
   assert.equal(revealRes.cacheControl, 'no-store');
-  assert.deepEqual(Object.keys(revealRes.data).sort(), ['expires', 'guideUrl', 'id', 'kickoff', 'mcpUrl', 'name', 'ok', 'token']);
+  assert.deepEqual(Object.keys(revealRes.data).sort(), ['expires', 'guideUrl', 'id', 'kickoff', 'mcpUrl', 'name', 'noSelfRevoke', 'ok', 'token']);
   assert.equal(revealRes.data.token, mintRes.data.token);
   assert.equal(revealRes.data.name, 'contract-chat-2');
+  assert.equal(revealRes.data.noSelfRevoke, false);
   assert.ok(revealRes.data.kickoff.includes('NAME: contract-chat-2'));
   assert.ok(!revealRes.data.kickoff.includes('EXPIRES:'));
 

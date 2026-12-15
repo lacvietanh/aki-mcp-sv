@@ -115,6 +115,13 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
       if (principal.kind === 'temp') noteTempTokenUse(principal.id, key, agent);
       if (req.method === 'POST') return handleStreamableMcp(req, res, principal);
       if (req.method === 'DELETE') {
+        if (principal.kind === 'temp' && principal.noSelfRevoke) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            error: 'self_revoke_disabled',
+            message: 'This shared temporary token cannot be self-revoked; only the owner can revoke it from the panel or CLI.',
+          }));
+        }
         revokeTempToken(req.headers.authorization);
         const sid = req.headers['mcp-session-id'];
         if (sid) terminateSession(sid);

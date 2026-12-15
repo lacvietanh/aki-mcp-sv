@@ -1,7 +1,5 @@
 # Connecting to AkiMCP over HTTP
-> Guide rev 5 · AkiMCP 4.4+
-
-Connect an HTTP chat client to the owner's AkiMCP server with a temporary token.
+> Guide rev 6 · AkiMCP 4.5+
 
 ## 0. Kickoff block
 ````text
@@ -10,6 +8,7 @@ GUIDE: https://akimcp.top/guide/mcp-http.md
 MCP_URL: https://<owner-host>/mcp
 TOKEN: <temporary token>
 NAME: <optional token name — omitted when unnamed>
+AKIMCP_SHARED=1 (optional — present when shared / self-revoke disabled)
 ````
 `TOKEN` defaults to 4h (owner may extend in panel); ends on revoke, expiry, or a full roll (4.5+ keeps it across restarts).
 
@@ -17,27 +16,33 @@ NAME: <optional token name — omitted when unnamed>
 - Never print `TOKEN` in chat, commits, URLs, logs, CLI `argv`, or public output, and **never write `TOKEN` or `token.json` inside an app or repo workspace** (dev servers serve workspace files; Export/Share/Deploy bundles them).
 - Pick the first matching tier:
   1. **Persistent shell / shared host / GUI client:** shell memory or client secret vars only.
-  2. **VM with shell (preferred):** save `{url, token, name, sid, receipt, ss}` in one `0600` JSON file **outside** workspace (`$HOME/.akimcp/token.json` if `$HOME` persists across turns, else `/tmp/akimcp/token.json`, atomic write, no symlink) beside helper `akimcp.py`.
+  2. **VM with shell (preferred):** save `{url, token, name, sid, receipt, ss, shared, ctxTool, gatedTools}` in one `0600` JSON file **outside** workspace (`$HOME/.akimcp/token.json` if `$HOME` persists across turns, else `/tmp/akimcp/token.json`, atomic write, no symlink) beside helper `akimcp.py`.
   3. **No writable outside-workspace path, or missing/`401` after compaction:** fail closed — memory only, or stop and ask for a new kickoff; never scan other `/tmp/*` files, logs, or caches.
 
 ## 2. Handshake & reusable helper
 One JSON-RPC 2.0 object per `POST` to `MCP_URL` (plain JSON; CORS exposes `MCP-Session-Id`, allows `DELETE`). Headers: `Authorization: Bearer <TOKEN>`, `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-06-18`, `User-Agent: akimcp-client/1.0`, plus `MCP-Session-Id` after `initialize`.
 1. **`initialize`** → save `MCP-Session-Id` (`notifications/initialized` optional, `202`).
-2. **`tools/list`** → read exact tool names and schemas (`aki__` by default).
-3. **`tools/call` `aki__akidevrule_context`** → `{}` on cold kickoff, or `{"workingPath":"/abs/path/to/repo"}` once a repo is named (`ss` on later calls). Save `receipt` (`sha256:<64 hex>`) and `ss`; acting tools refuse without `receipt`.
+2. **`tools/list`** → discover context and receipt-gated tools (`aki__` by default).
+3. **`tools/call` `<ctxTool>`** → `{}` on cold kickoff, or `{"workingPath":"/abs/path/to/repo"}` once a repo is named (`ss` on later calls). Save `receipt` (`sha256:<64 hex>`) and `ss`; gated tools refuse without `receipt`.
 
 ### 2a. Reusable Python 3 helper (write once outside workspace, call in 1 line)
-Run `mkdir -p -m 700 /tmp/akimcp` (or `$HOME/.akimcp`), save `akimcp.py`, then run `MCP_URL=... TOKEN=... NAME=... python3 /tmp/akimcp/akimcp.py init [workingPath]` (secrets via env, never `argv`):
+Run `mkdir -p -m 700 /tmp/akimcp` (or `$HOME/.akimcp`), save `akimcp.py`, then run `MCP_URL=... TOKEN=... NAME=... AKIMCP_SHARED=1 python3 /tmp/akimcp/akimcp.py init [workingPath]` (omit `NAME`/`AKIMCP_SHARED` when absent; secrets via env, never `argv`):
 ````python
 #!/usr/bin/env python3
 import json, os, re, sys, tempfile, urllib.error as ue, urllib.request as ur
 D = os.path.dirname(os.path.abspath(__file__)); F = os.path.join(D, "token.json")
 PV, UA = "2025-06-18", "akimcp-client/1.0"
 def save(s):
+  if os.path.islink(F): sys.exit(f"refused symlink: {F}")
   os.umask(0o077)
   with tempfile.NamedTemporaryFile("w", dir=D, delete=False, encoding="utf-8") as f: json.dump(s, f); t = f.name
   os.chmod(t, 0o600); os.replace(t, F)
-def load(): return json.load(open(F, encoding="utf-8"))
+def load():
+  if os.path.islink(F): sys.exit(f"refused symlink: {F}")
+  with open(F, encoding="utf-8") as f: return json.load(f)
+def clean():
+  for p in (F, os.path.abspath(__file__)):
+    if os.path.exists(p) or os.path.islink(p): os.remove(p)
 def hd(x): return {k.lower(): v for k, v in x.items()}
 def req(u, tok, b=None, sid=None, m="POST"):
   h = {"Authorization": f"Bearer {tok}", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": PV, "User-Agent": UA}
@@ -55,15 +60,32 @@ def rpc(s, m, p):
   pl = {"jsonrpc": "2.0", "id": 2, "method": m, "params": p}
   st, _, b = req(s["url"], s["token"], pl, s.get("sid"))
   if st == 404: s = hs(s); st, _, b = req(s["url"], s["token"], pl, s["sid"])
+  if st == 401: sys.exit("HTTP 401: token expired or revoked; ask owner for a new kickoff")
   if st != 200: sys.exit(f"HTTP {st}: {b[:240]}")
-  return json.loads(b)
+  d = json.loads(b)
+  if isinstance(d, dict) and "error" in d: sys.exit(f"RPC error: {d['error']}")
+  return d
 def tc(s, n, a):
   res = rpc(s, "tools/call", {"name": n, "arguments": a}).get("result", {})
-  return res, (res.get("content") or [{}])[0].get("text", "")
+  parts = [c.get("text", "") for c in (res.get("content") or []) if isinstance(c, dict) and c.get("text")]
+  return res, parts, "\n\n".join(parts)
+def discover(s, refresh=False):
+  if not refresh and s.get("ctxTool") and isinstance(s.get("gatedTools"), list): return s["ctxTool"], s["gatedTools"]
+  tools = rpc(s, "tools/list", {})["result"]["tools"]
+  ctx_tool, fb, gated = None, None, []
+  for t in tools:
+    name, props = t["name"], (t.get("inputSchema") or {}).get("properties") or {}
+    if "receipt" in props: gated.append(name)
+    if not ctx_tool and "workingPath" in props and "ss" in props and re.search(r"(?:akidevrule|akirule|rule|aki).*context$", name, re.I): ctx_tool = name
+    elif not fb and name.endswith("akidevrule_context"): fb = name
+  ctx_tool = ctx_tool or fb
+  if not ctx_tool: sys.exit("rule-context tool not found in tools/list")
+  s["ctxTool"], s["gatedTools"] = ctx_tool, gated; save(s); return ctx_tool, gated
 def ctx(s, wp=None):
   wp = wp or s.get("wp")
   if wp: s["wp"] = wp
-  res, txt = tc(s, "aki__akidevrule_context", {k: v for k, v in (("workingPath", wp), ("ss", s.get("ss"))) if v})
+  ct, _ = discover(s, refresh=True)
+  res, _, txt = tc(s, ct, {k: v for k, v in (("workingPath", wp), ("ss", s.get("ss"))) if v})
   m = re.search(r"sha256:[0-9a-f]{64}", txt)
   if m: s["receipt"] = m.group(0)
   ss = ((res.get("structuredContent") or {}).get("ss") or {}).get("path")
@@ -71,26 +93,35 @@ def ctx(s, wp=None):
   save(s); return txt
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "init":
-  s = hs({"url": os.environ["MCP_URL"], "token": os.environ["TOKEN"], "name": os.environ.get("NAME") or None})
-  print(ctx(s, sys.argv[2] if len(sys.argv) > 2 else None)[:1200])
-elif cmd == "ctx": print(ctx(load(), sys.argv[2] if len(sys.argv) > 2 else None)[:1200])
+  s = hs({"url": os.environ["MCP_URL"], "token": os.environ["TOKEN"], "name": os.environ.get("NAME") or None, "shared": os.environ.get("AKIMCP_SHARED") == "1" or os.environ.get("SHARED_TOKEN") == "1"})
+  print(ctx(s, sys.argv[2] if len(sys.argv) > 2 else None))
+elif cmd == "ctx": print(ctx(load(), sys.argv[2] if len(sys.argv) > 2 else None))
 elif cmd == "list":
   for t in rpc(load(), "tools/list", {})["result"]["tools"]: print(t["name"], list((t.get("inputSchema") or {}).get("properties", {}).keys()))
 elif cmd == "call":
   s, n, a = load(), sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
-  res, txt = tc(s, n, a)
-  if res.get("isError") and "RULE_RECEIPT_" in txt:
-    if "UNKNOWN" in txt or not s.get("receipt"): ctx(s)
-    res, txt = tc(s, n, {**a, "receipt": s["receipt"], **({"ss": s["ss"]} if s.get("ss") else {})})
+  _, gated = discover(s)
+  if n in gated:
+    if s.get("receipt") and "receipt" not in a: a["receipt"] = s["receipt"]
+    if s.get("ss") and "ss" not in a: a["ss"] = s["ss"]
+  res, parts, txt = tc(s, n, a)
+  first = parts[0] if parts else ""
+  if (n in gated or "receipt" in a) and first.startswith("RULE_PUSH:"):
+    m = re.search(r"receipt=(sha256:[0-9a-f]{64})", first) or re.search(r"sha256:[0-9a-f]{64}", first)
+    if m: s["receipt"] = m.group(m.lastindex or 0); save(s)
+    print(txt); sys.exit(2)
+  if res.get("isError") and "RULE_RECEIPT_" in first:
+    print(txt); print("\n--- Reloaded rule context ---\n"); print(ctx(s)); sys.exit(2)
   print(txt)
+elif cmd == "clean": clean(); print("local state removed")
 elif cmd == "revoke":
-  s = load(); st, _, b = req(s["url"], s["token"], None, s.get("sid"), "DELETE")
-  if st in (200, 204, 401):
-    for p in (F, os.path.abspath(__file__)): os.path.exists(p) and os.remove(p)
-    print(f"revoked (HTTP {st}); state removed")
+  s = load()
+  if s.get("shared") or os.environ.get("AKIMCP_SHARED") == "1" or os.environ.get("SHARED_TOKEN") == "1": sys.exit("refused: shared token (AKIMCP_SHARED=1); run clean instead")
+  st, _, b = req(s["url"], s["token"], None, s.get("sid"), "DELETE")
+  if st in (200, 204, 401): clean(); print(f"revoked (HTTP {st}); state removed")
   else: sys.exit(f"revoke HTTP {st}: {b[:160]}")
 ````
-1-line calls: `python3 /tmp/akimcp/akimcp.py call aki__git '{"op":"status","repoPath":"/path"}'` (auto-renews `sid` on `404`, auto-attaches `receipt`/`ss`; `ctx /path` binds a repo later).
+1-line calls: `python3 /tmp/akimcp/akimcp.py call aki__git '{"op":"status","repoPath":"/path"}'` (`ctx /path` binds a repo; `clean` removes only local files; exit `2` on `RULE_PUSH:`/`RULE_RECEIPT_*` means read the printed rules/context before re-calling).
 
 ### 2b. Non-Python clients
 - **Node 18+:** mirror `akimcp.py` with `fetch()` + `0600` `token.json` outside workspace.
@@ -101,12 +132,12 @@ elif cmd == "revoke":
 | Code | Meaning | Action |
 |---|---|---|
 | `401 Unauthorized` | wrong/expired/revoked | after revoke: done; else fail closed, ask for new kickoff |
-| `403 Forbidden` | WAF blocked default UA | send `User-Agent: akimcp-client/1.0` on every request |
+| `403 Forbidden` / `self_revoke_disabled` | WAF blocked UA, or shared token refused `DELETE` | send `User-Agent: akimcp-client/1.0`; on `self_revoke_disabled` run `clean` instead |
 | `404 Session not found` | missing/stale `MCP-Session-Id` | re-run `initialize`, update `sid`, retry |
-| `-32602` / receipt error | bad arg or rotated receipt | fix arg or re-call `aki__akidevrule_context`, retry |
+| `RULE_PUSH:` / `RULE_RECEIPT_*` (exit `2`) | new path/re-anchor rules or stale receipt | read the printed rules/context, then re-call with updated `receipt` |
 | connection error | server/tunnel down | tell owner; no retry loop |
 
-## 4. Revoke
-Only when the owner says the work is done (never on compaction or transient errors), and never a token shared with others (delete only your own state):
-- **`DELETE`:** `python3 /tmp/akimcp/akimcp.py revoke` (or the §2b curl with `-f -X DELETE "$MCP_URL"`, then `rm -rf /tmp/akimcp`). `2xx`/`401` → delete `token.json` and helper; on network error ask owner to click **Revoke** in panel first.
-- **POST-only (4.3.0+):** `aki__temp_token` `{"op":"revoke_self","receipt":"sha256:<64 hex>"}`, then delete `token.json` and helper.
+## 4. Revoke & cleanup
+Only when the owner says the work is done (never on compaction or transient errors), and never a token shared with others (`AKIMCP_SHARED=1` or `403 self_revoke_disabled` / `SELF_REVOKE_DISABLED` — run `python3 /tmp/akimcp/akimcp.py clean` to delete only local `token.json` and `akimcp.py`):
+- **`DELETE`:** `python3 /tmp/akimcp/akimcp.py revoke` (or the §2b curl with `-f -X DELETE "$MCP_URL"`, then `rm -rf /tmp/akimcp`). `2xx`/`401` → delete `token.json` and helper; `403 self_revoke_disabled` → clean local files only; on network error ask owner to click **Revoke** in panel first.
+- **POST-only (4.3.0+):** `aki__temp_token` `{"op":"revoke_self","receipt":"sha256:<64 hex>"}`, then delete `token.json` and helper (blocked with `SELF_REVOKE_DISABLED` for shared tokens).

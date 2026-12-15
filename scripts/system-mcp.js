@@ -9,6 +9,7 @@ import { runTempTokenOp } from './temp-token-proxy.js';
 const compactTempTokenRow = (t) => ({
   ...(typeof t.id === 'string' && t.id ? { id: t.id.slice(0, 12) } : {}),
   ...(t.name ? { name: t.name } : {}),
+  ...(t.noSelfRevoke ? { noSelfRevoke: true } : {}),
   created: t.created,
   expires: t.expires,
   ...(t.lastAddress ? { lastAddress: t.lastAddress } : {}),
@@ -229,6 +230,9 @@ export function register(server, options = {}) {
           }
           if (op === 'revoke_self') {
             if (!caller.id) throw new Error('missing caller temp token id');
+            if (caller.noSelfRevoke) {
+              throw new Error('SELF_REVOKE_DISABLED: this shared temporary token cannot be self-revoked; only the owner can revoke it from the panel or CLI.');
+            }
             const res = await runTempTokenOp({ op: 'revoke', id: caller.id, mode, getOrigin, by: 'by its holder via MCP tool' });
             return ok(JSON.stringify({ revoked: res.revoked, ...(caller.name ? { name: caller.name } : {}) }));
           }

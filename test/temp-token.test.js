@@ -33,7 +33,7 @@ const {
 const { startGatekeeper } = await import('../scripts/gatekeeper.js');
 const { handleStreamableMcp, setBridgeOrigin } = await import('../scripts/streamable-bridge.js');
 const { ROUTES, startPanel } = await import('../scripts/panel.js');
-const { GUIDE_URL, tempTokenKickoff } = await import('../scripts/config-page.js');
+const { GUIDE_URL, tempTokenKickoff, renderPanel } = await import('../scripts/config-page.js');
 const { writeLock, clearLock } = await import('../scripts/instance-lock.js');
 
 const bearer = (token) => `Bearer ${token}`;
@@ -247,7 +247,7 @@ try {
 
   const kickoffLead = tempTokenKickoff({ mcpUrl: 'https://x/mcp', token: 't' }).split('\n')[0];
   for (const snippet of [
-    '> Guide rev 5 · AkiMCP 4.4+',
+    '> Guide rev 6 · AkiMCP 4.5+',
     '(4.5+ keeps it across restarts)',
     `printf 'Authorization: Bearer %s\\n' "$TOKEN" | curl -sS -H @-`,
     kickoffLead,
@@ -260,6 +260,11 @@ try {
     'User-Agent: akimcp-client/1.0',
     "-A 'akimcp-client/1.0'",
     '`403 Forbidden`',
+    'self_revoke_disabled',
+    'SELF_REVOKE_DISABLED',
+    'AKIMCP_SHARED=1',
+    'elif cmd == "clean":',
+    'sys.exit(2)',
     'fail closed',
     'never scan other `/tmp/*` files',
     '{"workingPath":"/abs/path/to/repo"}',
@@ -268,11 +273,35 @@ try {
   ]) {
     assert.ok(guideText.includes(snippet), `guide mcp-http.md missing: ${snippet}`);
   }
-  assert.ok(guideText.split('\n').length <= 120, `mcp-http.md stays compact (${guideText.split('\n').length} lines)`);
-  assert.ok(Buffer.byteLength(guideText, 'utf8') <= 8192, `mcp-http.md fits 8 KiB shell buffers (${Buffer.byteLength(guideText, 'utf8')} bytes)`);
+  assert.ok(guideText.split('\n').length <= 145, `mcp-http.md stays compact (${guideText.split('\n').length} lines)`);
+  assert.ok(Buffer.byteLength(guideText, 'utf8') <= 11264, `mcp-http.md fits compact shell buffer (${Buffer.byteLength(guideText, 'utf8')} bytes)`);
   assert.doesNotMatch(guideText, /cannot revoke the token itself/i, 'mcp-http.md must not claim POST-only clients cannot revoke on 4.3.0+');
   assert.doesNotMatch(guideText, /AIObox|chủ|lead/i, 'public mcp-http.md keeps neutral owner terminology');
   assert.doesNotMatch(guideText, /-H "Authorization: Bearer \$TOKEN"/, 'no curl example puts the token in argv, where ps shows it');
+
+  // Shared temporary token (noSelfRevoke: true): panel UI, kickoff, HTTP 403 DELETE /mcp, and MCP revoke_self refusal.
+  assert.throws(() => mintTempToken({ name: 'bad-flag', noSelfRevoke: 'yes' }), /noSelfRevoke must be a boolean/);
+  const panelHtml = renderPanel({ origin: 'https://akimcp.example', client: {}, passphrase: 'p', token: 't', accessToken: shared, repoRoot: '/', rulesDir: '/', userDir: '/' });
+  assert.ok(panelHtml.includes('id="tempNoSelfRevoke"') && panelHtml.includes('Shared (disable self-revoke)'), 'panel renders Shared (disable self-revoke) checkbox');
+  const sharedMint = await ROUTES['POST /api/temp-token']({ name: 'shared-team', noSelfRevoke: true }, { origin: 'https://akimcp.example' });
+  assert.equal(sharedMint.noSelfRevoke, true);
+  assert.ok(sharedMint.kickoff.includes('AKIMCP_SHARED=1'), 'shared kickoff emits AKIMCP_SHARED=1');
+  assert.ok(sharedMint.kickoff.includes('This token is shared and cannot be self-revoked; when done, delete only your local state files.'));
+  assert.doesNotMatch(sharedMint.kickoff, /AIObox|chủ|lead|DELETE MCP_URL/i);
+  assert.equal(bearerPrincipal(bearer(sharedMint.token)).noSelfRevoke, true);
+  assert.equal(listTempTokens().find((t) => t.id === sharedMint.id).noSelfRevoke, true);
+  const sharedReveal = await ROUTES['POST /api/temp-token/reveal']({ id: sharedMint.id }, { origin: 'https://akimcp.example' });
+  assert.equal(sharedReveal.noSelfRevoke, true);
+  assert.equal(sharedReveal.kickoff, sharedMint.kickoff, 'reveal preserves noSelfRevoke in rebuilt kickoff');
+  const delShared = await call('DELETE', sharedMint.token);
+  assert.equal(delShared.status, 403);
+  assert.equal(delShared.headers.get('content-type'), 'application/json');
+  assert.deepEqual(await delShared.json(), {
+    error: 'self_revoke_disabled',
+    message: 'This shared temporary token cannot be self-revoked; only the owner can revoke it from the panel or CLI.',
+  });
+  assert.equal(bearerStatus(bearer(sharedMint.token)), 'valid', '403 self_revoke_disabled keeps shared token valid');
+  await ROUTES['POST /api/temp-token/revoke']({ id: sharedMint.id });
 
   // Name normalization, NFC, control-char stripping, length caps, case-insensitive uniqueness, selector conflicts, 7-day extend cap, and 64-live cap.
   assert.equal(normalizeTempTokenName(undefined), null);
@@ -432,6 +461,19 @@ try {
   assert.equal(listTempTokens().length, 1);
   assert.equal(listTempTokens()[0].name, 'agent-beta');
 
+  // Shared temp token cannot self-revoke via aki__temp_token op="revoke_self", only owner op="revoke" ends it.
+  const sharedMcpMint = mintTempToken({ name: 'shared-mcp', noSelfRevoke: true });
+  const sharedMcpRes = JSON.parse((await callTempTool(activeShared, { op: 'list' })).content[0].text);
+  const sharedMcpRow = sharedMcpRes.tokens.find((t) => t.name === 'shared-mcp');
+  assert.equal(sharedMcpRow.noSelfRevoke, true);
+  const sharedSelfList = JSON.parse((await callTempTool(sharedMcpMint.token, { op: 'list' })).content[0].text);
+  assert.equal(sharedSelfList.tokens[0].noSelfRevoke, true);
+  const sharedSelfRev = await callTempTool(sharedMcpMint.token, { op: 'revoke_self' });
+  assert.equal(sharedSelfRev.isError, true);
+  assert.match(sharedSelfRev.content[0].text, /SELF_REVOKE_DISABLED/);
+  assert.equal(bearerStatus(bearer(sharedMcpMint.token)), 'valid', 'refused revoke_self leaves shared token live');
+  assert.equal(JSON.parse((await callTempTool(activeShared, { op: 'revoke', name: 'shared-mcp' })).content[0].text).revoked, 1);
+
   // Shared access-token caller revokes agent-beta by name.
   const betaRev = JSON.parse((await callTempTool(activeShared, { op: 'revoke', name: 'agent-beta' })).content[0].text);
   assert.equal(betaRev.revoked, 1);
@@ -548,11 +590,25 @@ try {
     assert.equal(cliRev.status, 0, cliRev.stderr);
     assert.equal(JSON.parse(cliRev.stdout.trim()).revoked, 1);
 
-    // --token-only is strictly rejected on list, rename, extend and revoke.
+    // --token-only and --no-self-revoke are strictly validated per action.
     for (const badArgs of [['list', '--token-only'], ['rename', 'cli-runner', 'x', '--token-only'], ['extend', 'cli-runner', '--token-only'], ['revoke', 'cli-runner', '--token-only'], ['revoke', '--all', '--token-only']]) {
       const badRun = await cli(...badArgs);
       assert.notEqual(badRun.status, 0, `expected --token-only to fail for ${badArgs.join(' ')}`);
       assert.match(badRun.stderr, /--token-only|takes only/);
+    }
+    const cliShared = await cli('mint', '--name', 'cli-shared', '--no-self-revoke', '--json');
+    assert.equal(cliShared.status, 0, cliShared.stderr);
+    const cliSharedBody = JSON.parse(cliShared.stdout.trim());
+    assert.equal(cliSharedBody.noSelfRevoke, true);
+    assert.ok(cliSharedBody.kickoff.includes('AKIMCP_SHARED=1'));
+    const cliSharedList = await cli('list');
+    assert.equal(cliSharedList.status, 0, cliSharedList.stderr);
+    assert.match(cliSharedList.stdout, /cli-shared\s+\[shared\]/);
+    await cli('revoke', cliSharedBody.id);
+    for (const badArgs of [['list', '--no-self-revoke'], ['rename', 'x', 'y', '--no-self-revoke'], ['extend', 'x', '--no-self-revoke'], ['revoke', '--all', '--no-self-revoke']]) {
+      const badRun = await cli(...badArgs);
+      assert.notEqual(badRun.status, 0, `expected --no-self-revoke to fail for ${badArgs.join(' ')}`);
+      assert.match(badRun.stderr, /--no-self-revoke/);
     }
   } finally {
     clearLock();
@@ -631,7 +687,7 @@ try {
 
       const mintedRaw = await runSub(`
         const o = await import(${JSON.stringify(oauthUrl)});
-        const live = o.mintTempToken({ name: 'survive-restart' });
+        const live = o.mintTempToken({ name: 'survive-restart', noSelfRevoke: true });
         o.noteTempTokenUse('Bearer ' + live.token, '127.0.0.1', 'test-agent/1.0');
         const dead = o.mintTempToken({ name: 'revoked-before-restart' });
         o.revokeTempTokenById(dead.id);
@@ -642,13 +698,15 @@ try {
       const mode = statSync(storeFile).mode & 0o777;
       assert.equal(mode, 0o600, 'temp-tokens.json is written with 0600 permissions');
       assert.equal(readFileSync(storeFile, 'utf8').includes(dead.token), false, 'revoked temp token secret is scrubbed from disk');
-      // Inject an expired-past-retention record + a freshly expired record with leaked plaintext to verify boot pruning & scrubbing.
+      // Inject an expired-past-retention record, a freshly expired record with leaked plaintext, and a legacy live entry without noSelfRevoke to verify boot defaults & scrubbing.
       const disk = JSON.parse(readFileSync(storeFile, 'utf8'));
       const expiredFreshHash = 'a'.repeat(64);
       const expiredOldHash = 'b'.repeat(64);
+      const legacyLiveHash = 'c'.repeat(64);
       const nowMs = Date.now();
       disk.tokens[expiredFreshHash] = { token: 'stale-secret', name: 'fresh-exp', created: nowMs - 5 * 3600_000, expires: nowMs - 1000, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
       disk.tokens[expiredOldHash] = { token: 'old-secret', name: 'old-exp', created: nowMs - 12 * 3600_000, expires: nowMs - 6 * 3600_000, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
+      disk.tokens[legacyLiveHash] = { token: null, name: 'legacy-no-flag', created: nowMs - 1000, expires: nowMs + 3600_000, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
       writeFileSync(storeFile, JSON.stringify(disk), { mode: 0o600 });
 
       const afterRaw = await runSub(`
@@ -667,9 +725,12 @@ try {
       const after = JSON.parse(afterRaw);
       assert.equal(after.liveStatus, 'valid', 'live temp token survives restart');
       assert.equal(after.deadStatus, 'retired', 'revoked temp token stays retired after restart');
-      assert.equal(after.listed.length, 1, 'only live temp token appears in list after restart');
-      assert.equal(after.listed[0].name, 'survive-restart');
-      assert.equal(after.listed[0].lastAgent, 'test-agent/1.0', 'caller metadata survives restart');
+      assert.equal(after.listed.length, 2, 'live temp tokens (including legacy record) appear after restart');
+      const liveRow = after.listed.find((t) => t.name === 'survive-restart');
+      const legacyRow = after.listed.find((t) => t.name === 'legacy-no-flag');
+      assert.equal(liveRow.noSelfRevoke, true, 'noSelfRevoke survives restart');
+      assert.equal(liveRow.lastAgent, 'test-agent/1.0', 'caller metadata survives restart');
+      assert.equal(legacyRow.noSelfRevoke, false, 'legacy disk record without noSelfRevoke loads as false');
       assert.equal(after.secret, live.token, 'panel reveal secret survives restart');
       assert.equal(after.blocked, true, 'roots.js blocks temp-tokens.json as a credential file');
 

@@ -1,6 +1,6 @@
 # Plan: Scoped temporary token for VM workers (`vm-worker`, `noSelfRevoke`)
 
-- **Status:** planned, not started · recorded 2026-12-13 (pinned note task-1797164670766 (c) and (d))
+- **Status:** partially implemented (`noSelfRevoke` implemented; `scope: "vm-worker"` and TTL warning deferred per Q1 decision 2026-12-15; originally recorded 2026-12-13)
 - **Scope:** `scripts/oauth.js` (mint options), `scripts/gatekeeper.js` (`DELETE /mcp`), `scripts/system-mcp.js` (`aki__temp_token`), `scripts/panel.js` and `scripts/temp-token-cli.js` (mint form and flag), tests. No AIObox contract change.
 - **Tool names:** written with the default prefix `aki__`; a server with another prefix names them the same way after that prefix.
 - **Related:** [feat/security.md](../feat/security.md) (temporary tokens), [done/named-temp-token-external-api.md](done/named-temp-token-external-api.md), [../../public/guide/mcp-http.md](../../public/guide/mcp-http.md).
@@ -24,3 +24,8 @@ A temporary token used from a container VM passes through the chat provider's hi
 ## 4. Decided
 
 - **Not built in the 2026-12-13 backlog pass.** Because: it changes who may call what over HTTP (a security boundary), needs the open questions above settled with the owner, and the rev 4 guide already tells a holder never to end a token shared with others. Rejected: building it inside the backlog pass. Reopen when the owner picks the enforcement point in § 3.
+
+## 5. Shipped subset & deferred scope (2026-12-15)
+
+- **Shipped (`noSelfRevoke: true`):** persisted boolean `noSelfRevoke` (default `false`, legacy records load as `false`) across `scripts/oauth.js` (`mintTempToken`, `temp-tokens.json`, `listTempTokens`, `getTempTokenSecret`, `bearerPrincipal`), `scripts/gatekeeper.js` (`DELETE /mcp` returns `HTTP 403` JSON `{"error":"self_revoke_disabled",...}`), `scripts/system-mcp.js` (`aki__temp_token op="revoke_self"` fails with `SELF_REVOKE_DISABLED`; `op="list"` includes `noSelfRevoke: true`), `scripts/panel.js`/`scripts/temp-token-proxy.js`/`scripts/temp-token-cli.js` (`--no-self-revoke` & `[shared]` list marker), `scripts/config-page.js` & `public/panel-client.js` (*Shared (disable self-revoke)* checkbox, `shared` badge, kickoff `AKIMCP_SHARED=1` on mint & reveal), and `public/guide/mcp-http.md` rev 6 (`clean`, shared local check, `403` state preservation).
+- **Deferred (Q1 settled):** `scope: "vm-worker"` and `expiresInMin` TTL warning remain intentionally deferred in this plan until a separate requirement justifies tool-level scoping (`docs/feat/security.md`).

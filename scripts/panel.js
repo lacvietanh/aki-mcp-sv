@@ -485,7 +485,7 @@ export const ROUTES = {
   // AIObox's connect and readiness read the bearer token here with x-panel-token instead of tokens.json, so that file's format stays free (docs/plan/done/akimcp-aiobox-boundary-plan.md § 4 I4).
   'GET /api/access-token': async () => ({ accessToken: getOrIssueAccessToken() }),
   // List stays secret-free; mint/reveal send no-store (IMPORTANT-akimcp-aiobox-contract.md).
-  'POST /api/temp-token': async (body, ctx) => runTempTokenOp({ op: 'mint', name: body?.name, mode: 'in-process', getOrigin: () => ctx.origin ?? null }),
+  'POST /api/temp-token': async (body, ctx) => runTempTokenOp({ op: 'mint', name: body?.name, noSelfRevoke: body?.noSelfRevoke, mode: 'in-process', getOrigin: () => ctx.origin ?? null }),
   'GET /api/temp-tokens': async () => runTempTokenOp({ op: 'list', mode: 'in-process' }),
   'POST /api/temp-token/rename': async (body) => runTempTokenOp({ op: 'rename', id: body?.id, name: body?.name, target: body?.target, newName: body?.newName, by: 'from the panel', mode: 'in-process' }),
   'POST /api/temp-token/reveal': async (body, ctx) => runTempTokenOp({ op: 'reveal', id: body?.id, name: body?.name, target: body?.target, mode: 'in-process', getOrigin: () => ctx.origin ?? null }),

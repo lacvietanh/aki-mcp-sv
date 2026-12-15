@@ -54,7 +54,7 @@ const RETIRED_TOKEN_LIMIT = 16;
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 const retiredTokens = loadRetiredTokens();
 // Kept in its own 0600 temp-tokens.json so live ones survive a restart; tokens.json's shape is pinned by the AIObox contract.
-const tempTokens = new Map(); // sha256 -> { token, name, created, expires, revoked, lastAddress, lastAgent, lastSeen }
+const tempTokens = new Map(); // sha256 -> { token, name, created, expires, revoked, noSelfRevoke, lastAddress, lastAgent, lastSeen }
 const TEMP_USE_SAVE_THROTTLE_MS = 30_000;
 
 function loadRetiredTokens() {
@@ -151,6 +151,7 @@ function loadTempTokens() {
       created: raw.created,
       expires: raw.expires,
       revoked,
+      noSelfRevoke: Boolean(raw.noSelfRevoke),
       lastAddress: typeof raw.lastAddress === 'string' ? raw.lastAddress : null,
       lastAgent: typeof raw.lastAgent === 'string' ? raw.lastAgent : null,
       lastSeen: Number.isFinite(raw.lastSeen) ? raw.lastSeen : null,
@@ -698,7 +699,8 @@ function scrubExpiredTempTokens(now, { persist = true } = {}) {
 }
 
 /** Live temp tokens persist in 0600 temp-tokens.json (scrubbed on revoke/expiry/hard-roll, never stored in tokens.json); no refresh grant and no client. */
-export function mintTempToken({ name } = {}) {
+export function mintTempToken({ name, noSelfRevoke = false } = {}) {
+  if (typeof noSelfRevoke !== 'boolean') throw new Error('noSelfRevoke must be a boolean');
   const normalizedName = normalizeTempTokenName(name);
   const now = Date.now();
   scrubExpiredTempTokens(now, { persist: false });
@@ -719,11 +721,11 @@ export function mintTempToken({ name } = {}) {
   const token = randomBytes(32).toString('hex');
   const hash = tokenHash(token);
   const expires = now + TEMP_TTL_MS;
-  const record = { token, name: normalizedName, created: now, expires, revoked: false, lastAddress: null, lastAgent: null, lastSeen: null };
+  const record = { token, name: normalizedName, created: now, expires, revoked: false, noSelfRevoke, lastAddress: null, lastAgent: null, lastSeen: null };
   tempTokens.set(hash, record);
   saveTempTokens();
-  logSecurity(`temp token ${tempLabel(hash, record)} minted, lives until ${new Date(expires).toISOString()}`);
-  return { id: hash, name: normalizedName, token, expires };
+  logSecurity(`temp token ${tempLabel(hash, record)}${noSelfRevoke ? ' (shared, noSelfRevoke)' : ''} minted, lives until ${new Date(expires).toISOString()}`);
+  return { id: hash, name: normalizedName, token, expires, noSelfRevoke };
 }
 
 function endTempToken(hash, by, { persist = true } = {}) {
@@ -754,11 +756,12 @@ export function listTempTokens() {
   scrubExpiredTempTokens(now);
   return [...tempTokens]
     .filter(([, entry]) => isLiveTempEntry(entry, now))
-    .map(([id, { name, created, expires, lastAddress, lastAgent, lastSeen }]) => ({
+    .map(([id, { name, created, expires, noSelfRevoke, lastAddress, lastAgent, lastSeen }]) => ({
       id,
       name: name ?? null,
       created,
       expires,
+      noSelfRevoke: Boolean(noSelfRevoke),
       lastAddress,
       lastAgent,
       lastSeen,
@@ -797,7 +800,7 @@ export function getTempTokenSecret({ id, name, target } = {}) {
   if (!resolvedId) return null;
   const entry = tempTokens.get(resolvedId);
   if (!isLiveTempEntry(entry, now) || !entry.token) return null;
-  return { id: resolvedId, name: entry.name ?? null, token: entry.token, expires: entry.expires };
+  return { id: resolvedId, name: entry.name ?? null, token: entry.token, expires: entry.expires, noSelfRevoke: Boolean(entry.noSelfRevoke) };
 }
 
 export function resolveTempTokenId({ id, name, target } = {}) {
@@ -936,10 +939,10 @@ function issueTokens(req, res, client, existingRefresh, via, scope = '') {
 }
 
 export function bearerPrincipal(authHeader) {
-  if (!authHeader?.startsWith('Bearer ')) return { status: 'unknown', kind: null, id: null, name: null };
+  if (!authHeader?.startsWith('Bearer ')) return { status: 'unknown', kind: null, id: null, name: null, noSelfRevoke: false };
   const token = authHeader.slice(7);
   const entry = accessTokens.get(token);
-  if (entry) return { status: entry.expires >= Date.now() ? 'valid' : 'retired', kind: 'access', id: null, name: null };
+  if (entry) return { status: entry.expires >= Date.now() ? 'valid' : 'retired', kind: 'access', id: null, name: null, noSelfRevoke: false };
   const hash = tokenHash(token);
   const temp = tempTokens.get(hash);
   if (temp) {
@@ -953,9 +956,10 @@ export function bearerPrincipal(authHeader) {
       kind: 'temp',
       id: hash,
       name: temp.name ?? null,
+      noSelfRevoke: Boolean(temp.noSelfRevoke),
     };
   }
-  return { status: retiredTokens.includes(hash) ? 'retired' : 'unknown', kind: null, id: null, name: null };
+  return { status: retiredTokens.includes(hash) ? 'retired' : 'unknown', kind: null, id: null, name: null, noSelfRevoke: false };
 }
 
 // 'retired': a token this server issued before a roll or its expiry. A 256-bit token cannot be guessed, so presenting one proves the caller once held access and only missed the change.

@@ -194,6 +194,7 @@ footer { border-top: 1px solid var(--line); margin-top: 24px; padding: 24px 0 28
 .datatable td button.temp-revoke { margin-left: 12px; }
 .datatable td button.temp-revoke:hover { border-color: var(--err); color: var(--err); }
 .temp-name-head, .temp-rename-row { display: inline-flex; align-items: center; gap: 6px; }
+.temp-badge { font-size: 10.5px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); }
 .temp-rename-btn { padding: 2px 7px; font-size: 11px; }
 .temp-rename-input { width: 170px; padding: 3px 7px; font-size: 12px; }
 th[data-sort] { cursor: pointer; user-select: none; }

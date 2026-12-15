@@ -4,21 +4,22 @@ import { runTempTokenOp } from './temp-token-proxy.js';
 
 const HELP_TEXT = `Usage:
   akimcp temp-token list [--json]
-  akimcp temp-token mint [<name> | --name <name>] [--json | --token-only]
+  akimcp temp-token mint [<name> | --name <name>] [--no-self-revoke] [--json | --token-only]
   akimcp temp-token rename (<name|id> | --name <name> | --id <id>) (<new-name> | --clear) [--json]
   akimcp temp-token extend (<name|id> | --name <name> | --id <id>) [--minutes <n>] [--json]
   akimcp temp-token revoke (<name|id> | --name <name> | --id <id> | --all) [--json]
 
 Options:
-  --name <name>    Temporary token name (optional on mint, or target selector on rename/extend/revoke)
-  --id <id>        Temporary token id or >=8-char hex prefix (for rename/extend/revoke)
-  --clear          Clear the temporary token name on rename
-  --minutes <n>    Minutes to add on extend (default 30; the token may not end later than 7 days from now)
-  --all            Revoke all active temporary tokens
-  --token-only     Print only the raw 64-hex bearer token on mint
-  --json           Print single-line JSON response
-  --dev            Target the development-mode instance (~/.aki/mcpsv-dev)
-  -h, --help       Show this help`;
+  --name <name>     Temporary token name (optional on mint, or target selector on rename/extend/revoke)
+  --id <id>         Temporary token id or >=8-char hex prefix (for rename/extend/revoke)
+  --clear           Clear the temporary token name on rename
+  --minutes <n>     Minutes to add on extend (default 30; the token may not end later than 7 days from now)
+  --no-self-revoke  Disable self-revoke (DELETE /mcp and revoke_self) for a shared token
+  --all             Revoke all active temporary tokens
+  --token-only      Print only the raw 64-hex bearer token on mint
+  --json            Print single-line JSON response
+  --dev             Target the development-mode instance (~/.aki/mcpsv-dev)
+  -h, --help        Show this help`;
 
 function parseArgs(argv) {
   const args = argv.filter((a) => a !== '--dev');
@@ -28,6 +29,7 @@ function parseArgs(argv) {
   let tokenOnly = false;
   let all = false;
   let clear = false;
+  let noSelfRevoke = false;
   let minutes;
   let name;
   let id;
@@ -46,6 +48,8 @@ function parseArgs(argv) {
       all = true;
     } else if (arg === '--clear') {
       clear = true;
+    } else if (arg === '--no-self-revoke') {
+      noSelfRevoke = true;
     } else if (arg === '--minutes' || arg.startsWith('--minutes=')) {
       const raw = arg === '--minutes' ? rest[++i] : arg.slice('--minutes='.length);
       if (raw === undefined) throw new Error('--minutes requires a value');
@@ -67,11 +71,11 @@ function parseArgs(argv) {
       positionals.push(arg);
     }
   }
-  return { help, json, tokenOnly, all, clear, minutes, name, id, positionals };
+  return { help, json, tokenOnly, all, clear, noSelfRevoke, minutes, name, id, positionals };
 }
 
 async function main() {
-  const { help, json, tokenOnly, all, clear, minutes, name, id, positionals } = parseArgs(process.argv.slice(2));
+  const { help, json, tokenOnly, all, clear, noSelfRevoke, minutes, name, id, positionals } = parseArgs(process.argv.slice(2));
   const [action, posTarget, extraPos, tooMany] = positionals;
   if (help || !action) {
     console.log(HELP_TEXT);
@@ -85,6 +89,9 @@ async function main() {
   }
   if (action !== 'rename' && clear) {
     throw new Error(`\`akimcp temp-token ${action}\` does not take --clear`);
+  }
+  if (action !== 'mint' && noSelfRevoke) {
+    throw new Error(`\`akimcp temp-token ${action}\` does not take --no-self-revoke`);
   }
   if (action !== 'extend' && minutes !== undefined) {
     throw new Error(`\`akimcp temp-token ${action}\` does not take --minutes`);
@@ -107,7 +114,8 @@ async function main() {
       const used = t.lastSeen
         ? `last used ${new Date(t.lastSeen).toISOString()} (${[t.lastAddress, t.lastAgent].filter(Boolean).join(' · ')})`
         : 'not used yet';
-      console.log(`${t.id.slice(0, 12)}  ${(t.name ?? '—').padEnd(20)}  expires ${new Date(t.expires).toISOString()}  ${used}`);
+      const flags = t.noSelfRevoke ? '  [shared]' : '';
+      console.log(`${t.id.slice(0, 12)}  ${(t.name ?? '—').padEnd(20)}${flags}  expires ${new Date(t.expires).toISOString()}  ${used}`);
     }
     return;
   }
@@ -118,7 +126,12 @@ async function main() {
       throw new Error('specify token name either via --name or positional argument, not both');
     }
     const chosenName = name ?? posTarget;
-    const data = await runTempTokenOp({ op: 'mint', ...(chosenName !== undefined ? { name: chosenName } : {}), mode: 'proxy' });
+    const data = await runTempTokenOp({
+      op: 'mint',
+      ...(chosenName !== undefined ? { name: chosenName } : {}),
+      ...(noSelfRevoke ? { noSelfRevoke: true } : {}),
+      mode: 'proxy',
+    });
     if (json) console.log(JSON.stringify(data));
     else if (tokenOnly) console.log(data.token);
     else console.log(data.kickoff);

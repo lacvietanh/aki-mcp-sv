@@ -29,10 +29,15 @@ export async function callPanelTempApi(method, apiPath, body) {
   return data;
 }
 
-export async function runTempTokenOp({ op, name, newName, id, target, all, minutes, mode = 'in-process', getOrigin, by = 'via MCP tool' }) {
+export async function runTempTokenOp({ op, name, newName, id, target, all, minutes, noSelfRevoke, mode = 'in-process', getOrigin, by = 'via MCP tool' }) {
   if (mode === 'proxy') {
     if (op === 'list') return callPanelTempApi('GET', '/api/temp-tokens');
-    if (op === 'mint') return callPanelTempApi('POST', '/api/temp-token', name !== undefined ? { name } : {});
+    if (op === 'mint') {
+      return callPanelTempApi('POST', '/api/temp-token', {
+        ...(name !== undefined ? { name } : {}),
+        ...(noSelfRevoke !== undefined ? { noSelfRevoke } : {}),
+      });
+    }
     if (op === 'rename') {
       return callPanelTempApi('POST', '/api/temp-token/rename', {
         ...(id !== undefined ? { id } : {}),
@@ -78,14 +83,14 @@ export async function runTempTokenOp({ op, name, newName, id, target, all, minut
   if (op === 'mint') {
     const origin = getOrigin?.() ?? readLock()?.origin ?? process.env.PUBLIC_ORIGIN ?? null;
     if (!origin) throw new Error('a web chat needs a public address: set one up in section 0 first');
-    const minted = mintTempToken({ name });
+    const minted = mintTempToken({ name, noSelfRevoke });
     const mcpUrl = `${origin}/mcp`;
     return {
       ok: true,
       ...minted,
       mcpUrl,
       guideUrl: GUIDE_URL,
-      kickoff: tempTokenKickoff({ mcpUrl, token: minted.token, name: minted.name }),
+      kickoff: tempTokenKickoff({ mcpUrl, token: minted.token, name: minted.name, noSelfRevoke: minted.noSelfRevoke }),
     };
   }
   if (op === 'rename') {
@@ -108,7 +113,7 @@ export async function runTempTokenOp({ op, name, newName, id, target, all, minut
       ...found,
       mcpUrl,
       guideUrl: GUIDE_URL,
-      kickoff: tempTokenKickoff({ mcpUrl, token: found.token, name: found.name }),
+      kickoff: tempTokenKickoff({ mcpUrl, token: found.token, name: found.name, noSelfRevoke: found.noSelfRevoke }),
     };
   }
   if (op === 'extend') {

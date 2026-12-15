@@ -340,7 +340,7 @@ let editingTempId = null;
 let editingTempDraft = '';
 let lastTempData = null;
 
-function tempNameCell({ id, name }, supportsRename) {
+function tempNameCell({ id, name, noSelfRevoke }, supportsRename) {
   const box = document.createElement('div');
   const shortId = id.slice(0, 8);
   if (editingTempId === id) {
@@ -394,6 +394,13 @@ function tempNameCell({ id, name }, supportsRename) {
     span.className = 'mono';
     span.textContent = shortId;
     head.append(span);
+  }
+  if (noSelfRevoke) {
+    const badge = document.createElement('span');
+    badge.className = 'temp-badge';
+    badge.textContent = 'shared';
+    badge.title = 'Self-revoke disabled (DELETE /mcp and revoke_self are refused with 403)';
+    head.append(badge);
   }
   if (supportsRename !== false) {
     const rename = document.createElement('button');
@@ -1009,9 +1016,13 @@ const ACTIONS = {
   rollTokenHard: (btn) => rollToken(btn, true),
   mintTemp: (btn) => act(btn, 'msgTemp', async () => {
     const nameInput = document.getElementById('tempName');
+    const sharedBox = document.getElementById('tempNoSelfRevoke');
     const rawName = nameInput ? nameInput.value.trim() : '';
-    const { kickoff, expires } = await api('POST', '/api/temp-token', rawName ? { name: rawName } : {});
+    const noSelfRevoke = Boolean(sharedBox?.checked);
+    const body = { ...(rawName ? { name: rawName } : {}), ...(noSelfRevoke ? { noSelfRevoke: true } : {}) };
+    const { kickoff, expires } = await api('POST', '/api/temp-token', body);
     if (nameInput) nameInput.value = '';
+    if (sharedBox) sharedBox.checked = false;
     const box = document.getElementById('tempKickoff');
     box.value = kickoff;
     box.hidden = false;
