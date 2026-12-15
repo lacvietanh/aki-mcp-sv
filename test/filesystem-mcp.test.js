@@ -38,7 +38,7 @@ for (const f of [ssFile, legacy]) fs.mkdirSync(path.dirname(f), { recursive: tru
 // The write-time line also reports whether the ss has the required frontmatter keys and headings.
 assert.equal(await call('write_file', { path: ssFile, content: '# goal\n' }), `wrote ${ssFile}\nss file written: ${ssFile} · shape: missing ${shapeOf('# goal\n').join(', ')}`);
 assert.match(await call('edit_file', { path: ssFile, edits: [{ oldText: 'goal', newText: 'state' }] }), new RegExp(`\\nss file written: ${ssFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} · shape: missing status, repo, .*## Log$`));
-const shaped = ['---', ...['status', 'repo', 'chat', 'started', 'parent', 'successor', 'room', 'plan', 'transcript'].map((k) => `${k}: none`), '---', '# t', ...['Now', 'Asked', 'Next', 'Decisions', 'Open', 'Files', 'Log'].map((h) => `## ${h}`), ''].join('\n');
+const shaped = ['---', ...['status', 'repo', 'chat', 'started', 'parent', 'successor', 'room', 'plan', 'transcript'].map((k) => `${k}: none`), '---', '# t', ...['Now', 'Asked', 'Next', 'Decisions', 'Open', 'Files', 'Log'].map((h) => (h === 'Asked' ? '## Asked\n1. 12:00 task' : `## ${h}`)), ''].join('\n');
 assert.equal(await call('write_file', { path: ssFile, content: shaped }), `wrote ${ssFile}\nss file written: ${ssFile} · shape ok`);
 assert.match(await call('edit_file', { path: ssFile, edits: [{ oldText: '## Log', newText: '## Log\n- 12:00 x' }] }), new RegExp(`\\nss file written: ${ssFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} · shape ok$`), 'an edit is checked on the content it leaves');
 assert.equal(await call('write_file', { path: legacy, content: 'x\n' }), `wrote ${legacy}`);

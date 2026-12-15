@@ -37,9 +37,10 @@ const RAISES = [
   { date: '2026-10-24', why: 'ss session file: optional ss beside receipt on the 20 acting tools, ss and label on akidevrule_context, SS_STEP replacing the working-file step (docs/plan/ss-session-file.md D5, D7, D10); 35374 before, 36428 after', chars: 1054 },
   { date: '2026-10-25', why: 'ss v2: SS_STEP points at the docs/feat/session-file.md shape (frontmatter + headings) and the one-writer handoff with parent/successor (docs/plan/ss-session-file.md v2 D3, D9); 36717 before, 37110 after', chars: 393 },
   { date: '2026-11-02', why: 'ss: SS_STEP points at the session-file doc by URL and names the successor exception (docs/feat/session-file.md § One writer, chained handoffs); 37304 before, 37428 after', chars: 124 },
+  { date: '2026-12-15', why: 'ss: require ss for substantive read-only sessions and verbatim ## Asked (docs/plan/done/ss-for-substantive-readonly-sessions.md P1.1); 37883 before, 38008 after', chars: 125 },
 ];
 const BUDGET_CHARS = Math.round(BASELINE_CHARS * 1.1) + RAISES.reduce((sum, r) => sum + r.chars, 0);
-// Measured 2026-11-23 on the full surface (39 tools): 37883 chars, 39 under the budget.
+// Measured 2026-12-15 on the full surface (39 tools): 38008 chars, 39 under the budget.
 
 const server = createToolsServer();
 const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();

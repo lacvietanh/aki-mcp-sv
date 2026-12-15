@@ -214,4 +214,37 @@ test('the write-time note adds the size past 35 KB and the parent open items a s
   assert.match(shapeNote(`${head(parent)}shipping notes, no bullet\n- shipped the guide\n- Done criteria: the canary passes\n`), / · parent open: 1 item\(s\) not in this ss$/, 'only a bullet naming the item as whole words carries it');
 });
 
+test('shapeNote appends asked empty only when ## Asked exists with zero non-placeholder lines, without breaking shapeFromResult', () => {
+  const fullWithAsked = (askedBody) => [
+    '---',
+    ...['status', 'repo', 'chat', 'started', 'parent', 'successor', 'room', 'plan', 'transcript'].map((k) => `${k}: none`),
+    '---',
+    '# task',
+    '## Now',
+    'step 1',
+    '## Asked',
+    ...askedBody,
+    '## Next',
+    '- [ ] step 2',
+    '## Decisions',
+    '- none',
+    '## Open',
+    '- (none)',
+    '## Files',
+    '- none',
+    '## Log',
+    '- 01:00 started',
+  ].join('\n');
+
+  assert.equal(shapeNote(fullWithAsked(['1. 01:22 "fix bug X"'])), 'shape ok');
+  for (const emptyLines of [[], [''], ['   ', 'none', '(none)', '-', '—', '- (none)', '1. —', '1. ']]) {
+    const note = shapeNote(fullWithAsked(emptyLines));
+    assert.equal(note, 'shape ok · asked empty', `empty ## Asked (${JSON.stringify(emptyLines)}) reports asked empty`);
+    assert.equal(shapeFromResult(`ss file written: /p · ${note}`), 'ok');
+  }
+  const missingAsked = fullWithAsked([]).replace('## Asked\n', '');
+  assert.equal(shapeNote(missingAsked), 'shape: missing ## Asked', 'missing ## Asked reports missing heading without duplicate asked empty');
+  assert.equal(shapeFromResult('ss file written: /p · shape: missing status · asked empty'), 1);
+});
+
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

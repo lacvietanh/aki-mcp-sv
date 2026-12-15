@@ -118,6 +118,7 @@ const SHAPE_LINE = /^ss file written: .* · shape(?: (ok)|: missing ([^·]+?))(?
 const SS_SIZE_WARN = 35 * 1024;
 // An Open bullet that says nothing is open, or is ticked off (`[x]`, a `DONE` marker, not a word such as "Done criteria"), is not an open item.
 const CLOSED_ITEM = /^(?:\[x\]|done(?:\s*$|\s*[(:—–-])|\(none\)$|none$|không có$|—$|-$)/i;
+const ASKED_PLACEHOLDER = /^(?:none|\(none\)|n\/a|na|không có|[-*—–]+)$/i;
 const BULLET = /^\s*[-*]\s+(.*\S)\s*$/;
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
@@ -180,10 +181,28 @@ function parentNote(text) {
   return dropped ? `parent open: ${dropped} item(s) not in this ss` : null;
 }
 
-// v2 D6: the end of the write-time line, facts about the file just written: its shape, then, only when they apply, its size past SS_SIZE_WARN and the parent's open items it does not carry.
+// True when `## Asked` contains at least one non-empty, non-placeholder line before the next `## ` heading.
+function hasAskedContent(text) {
+  let inAsked = false;
+  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    const head = /^## (.*\S)\s*$/.exec(line)?.[1];
+    if (head !== undefined) {
+      if (inAsked) break;
+      inAsked = head === 'Asked';
+      continue;
+    }
+    if (!inAsked) continue;
+    const body = line.trim().replace(/^(?:[-*]|\d+\.)\s*/, '').trim();
+    if (body && !ASKED_PLACEHOLDER.test(body)) return true;
+  }
+  return false;
+}
+
+// v2 D6: write-time facts on the file just written (shape, then optional asked-empty, >35 KB size, and dropped parent open items).
 export function shapeNote(text) {
   const missing = shapeOf(text);
   const notes = [missing.length ? `shape: missing ${missing.join(', ')}` : 'shape ok'];
+  if (!missing.includes('## Asked') && !hasAskedContent(text)) notes.push('asked empty');
   const bytes = Buffer.byteLength(String(text), 'utf8');
   if (bytes > SS_SIZE_WARN) notes.push(`size: ${(bytes / 1024).toFixed(1)} KB (> 35 KB — rotate ss)`);
   const parent = parentNote(text);
