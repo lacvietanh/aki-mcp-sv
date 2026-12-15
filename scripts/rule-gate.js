@@ -50,24 +50,24 @@ function withSsLine(result, ss) {
 // Isolated receipt/dedup gate instance; production uses the module default below, tests pass custom assemble/now/recheckMs via options.ruleGate.
 export function createRuleGate({ assemble = assembleRuleContext, now = () => Date.now(), recheckMs } = {}) {
   const recheckInterval = typeof recheckMs === 'number' && Number.isFinite(recheckMs) && recheckMs >= 0 ? recheckMs : defaultRecheckMs();
-  const issued = new Map(); // receipt → { mode, workingPath, extraFiles, issuedAt, checkedAt }, least recently issued or used first
+  const issued = new Map(); // receipt → { mode, workingPath, extraFiles, checkedAt }, least recently issued or used first
   const evicted = new Set(); // receipts dropped from issued past MAX_ISSUED, oldest first: a call with one is told why
   // Calls made together with the same receipt into a project it does not cover: the first result carries the rule file, the others for SHOWN_MS only point at it.
   const shown = new Map(); // `${receipt}|${rule file sha256}` → ms its text went out in a result, oldest first
 
   // Called by aki__akidevrule_context with the receipt it returned and the input that produced it, so a check can make the same call again.
   function recordIssued(receipt, input = {}) {
-  if (typeof receipt !== 'string' || !RECEIPT_RE.test(receipt)) return;
-  issued.delete(receipt);
-  evicted.delete(receipt);
-  const extraFiles = [...new Set(Array.isArray(input.extraFiles) ? input.extraFiles : [])].sort();
-  const t = now();
-  issued.set(receipt, { mode: input.mode || 'effective', workingPath: input.workingPath ?? null, extraFiles, issuedAt: t, checkedAt: t });
-  while (issued.size > MAX_ISSUED) {
-    const oldest = issued.keys().next().value;
-    issued.delete(oldest);
-    evicted.add(oldest);
-  }
+    if (typeof receipt !== 'string' || !RECEIPT_RE.test(receipt)) return;
+    const prev = issued.get(receipt);
+    issued.delete(receipt);
+    evicted.delete(receipt);
+    const extraFiles = [...new Set(Array.isArray(input.extraFiles) ? input.extraFiles : [])].sort();
+    issued.set(receipt, { mode: input.mode || 'effective', workingPath: input.workingPath ?? null, extraFiles, checkedAt: prev ? prev.checkedAt : now() });
+    while (issued.size > MAX_ISSUED) {
+      const oldest = issued.keys().next().value;
+      issued.delete(oldest);
+      evicted.add(oldest);
+    }
     while (evicted.size > MAX_ISSUED) evicted.delete(evicted.values().next().value);
   }
 

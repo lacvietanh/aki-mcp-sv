@@ -343,9 +343,7 @@ assert.match(gitRes.content[1].text, new RegExp(`Rule files applying to this pat
 
 // Long-session re-anchor (default 90 min, configurable via recheckMs / AKIMCP_RULE_RECHECK_MS, 0 disables).
 let recheckClock = 1_000_000;
-const recheckTarget = path.join(tmp, 'recheck.txt');
 const longReceipt = (await client.callTool({ name: 'aki__akidevrule_context', arguments: { workingPath: tmp } })).structuredContent.receipt;
-// Use a dedicated clock-controlled gate sharing the real assembler, plus testing AKIMCP_RULE_RECHECK_MS=0.
 const ranRecheck = [];
 const recheckGate = createRuleGate({
   now: () => recheckClock,
@@ -362,11 +360,16 @@ assert.equal(ranRecheck.length, 2, 'at 90 min the handler does not run yet');
 assert.match(reanchored.content[0].text, new RegExp(`^RULE_PUSH: Not run yet: rules re-anchor after long session \\(90 min since last check\\)\\. Call again with receipt=${longReceipt}\\.$`));
 assert.match(reanchored.content[1].text, /Core reminder:.*CLAUDE\.md \(sha256 1234567890ab\)/);
 assert.equal(text(await gatedRecheck({ step: 3, receipt: longReceipt })), 'ran:3', 'immediate retry runs once checkedAt refreshed');
-recheckClock += 90 * 60_000;
-assert.match((await gatedRecheck({ step: 4, receipt: longReceipt })).content[0].text, /^RULE_PUSH: Not run yet: rules re-anchor/);
+// Re-recording an already-issued receipt (knownReceipt ping or sibling chat) preserves checkedAt so the 90-min re-anchor still fires on schedule.
+recheckClock += 60 * 60_000;
 recheckGate.recordIssued(longReceipt, { workingPath: tmp, mode: 'effective' });
+recheckClock += 30 * 60_000;
+const reanchoredAfterReRecord = await gatedRecheck({ step: 4, receipt: longReceipt });
+assert.equal(ranRecheck.length, 3, 're-recording an already-issued receipt must not reset checkedAt');
+assert.match(reanchoredAfterReRecord.content[0].text, new RegExp(`^RULE_PUSH: Not run yet: rules re-anchor after long session \\(90 min since last check\\)\\. Call again with receipt=${longReceipt}\\.$`));
+assert.equal(text(await gatedRecheck({ step: 4, receipt: longReceipt })), 'ran:4', 'retry after scheduled re-anchor runs');
 recheckClock += 89 * 60_000;
-assert.equal(text(await gatedRecheck({ step: 5, receipt: longReceipt })), 'ran:5', 're-calling akidevrule_context resets the re-anchor timer');
+assert.equal(text(await gatedRecheck({ step: 5, receipt: longReceipt })), 'ran:5', 'under 90 min after re-anchor refresh passes');
 
 const prevRecheckEnv = process.env.AKIMCP_RULE_RECHECK_MS;
 process.env.AKIMCP_RULE_RECHECK_MS = '0';

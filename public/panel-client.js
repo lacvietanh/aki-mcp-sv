@@ -399,7 +399,7 @@ function tempNameCell({ id, name, noSelfRevoke }, supportsRename) {
     const badge = document.createElement('span');
     badge.className = 'temp-badge';
     badge.textContent = 'shared';
-    badge.title = 'Self-revoke disabled (DELETE /mcp and revoke_self are refused with 403)';
+    badge.title = 'DELETE /mcp returns 403; revoke_self returns SELF_REVOKE_DISABLED';
     head.append(badge);
   }
   if (supportsRename !== false) {

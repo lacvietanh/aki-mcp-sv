@@ -298,7 +298,7 @@ try {
   assert.equal(delShared.headers.get('content-type'), 'application/json');
   assert.deepEqual(await delShared.json(), {
     error: 'self_revoke_disabled',
-    message: 'This shared temporary token cannot be self-revoked; only the owner can revoke it from the panel or CLI.',
+    message: 'This shared temporary token cannot be self-revoked; only the owner can revoke it from the panel, CLI, or owner MCP.',
   });
   assert.equal(bearerStatus(bearer(sharedMint.token)), 'valid', '403 self_revoke_disabled keeps shared token valid');
   await ROUTES['POST /api/temp-token/revoke']({ id: sharedMint.id });

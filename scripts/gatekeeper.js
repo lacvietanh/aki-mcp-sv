@@ -119,7 +119,7 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
           res.writeHead(403, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
             error: 'self_revoke_disabled',
-            message: 'This shared temporary token cannot be self-revoked; only the owner can revoke it from the panel or CLI.',
+            message: 'This shared temporary token cannot be self-revoked; only the owner can revoke it from the panel, CLI, or owner MCP.',
           }));
         }
         revokeTempToken(req.headers.authorization);
