@@ -761,7 +761,7 @@ export function listTempTokens() {
       name: name ?? null,
       created,
       expires,
-      noSelfRevoke: Boolean(noSelfRevoke),
+      noSelfRevoke,
       lastAddress,
       lastAgent,
       lastSeen,
@@ -800,7 +800,7 @@ export function getTempTokenSecret({ id, name, target } = {}) {
   if (!resolvedId) return null;
   const entry = tempTokens.get(resolvedId);
   if (!isLiveTempEntry(entry, now) || !entry.token) return null;
-  return { id: resolvedId, name: entry.name ?? null, token: entry.token, expires: entry.expires, noSelfRevoke: Boolean(entry.noSelfRevoke) };
+  return { id: resolvedId, name: entry.name ?? null, token: entry.token, expires: entry.expires, noSelfRevoke: entry.noSelfRevoke };
 }
 
 export function resolveTempTokenId({ id, name, target } = {}) {
@@ -956,7 +956,7 @@ export function bearerPrincipal(authHeader) {
       kind: 'temp',
       id: hash,
       name: temp.name ?? null,
-      noSelfRevoke: Boolean(temp.noSelfRevoke),
+      noSelfRevoke: temp.noSelfRevoke,
     };
   }
   return { status: retiredTokens.includes(hash) ? 'retired' : 'unknown', kind: null, id: null, name: null, noSelfRevoke: false };
