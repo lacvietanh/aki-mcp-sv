@@ -81,7 +81,9 @@ textarea { min-height: 90px; resize: vertical; line-height: 1.5; }
 .tier-sub { font-size: 11px; font-weight: 400; color: var(--muted); }
 .tabs[data-tier-tabs] { display: none; margin-top: 10px; }
 .tabs[data-tier-tabs].active { display: flex; }
-@media (max-width: 560px) { .tier-switch { grid-template-columns: 1fr; } }
+.tier-switch.preset-switch { grid-template-columns: repeat(3, 1fr); margin: 0 0 10px; }
+.msg .undo-link { border: 0; background: none; padding: 0; margin-left: 2px; color: var(--accent); text-decoration: underline; font-size: 12px; cursor: pointer; }
+@media (max-width: 560px) { .tier-switch, .tier-switch.preset-switch { grid-template-columns: 1fr; } }
 .aiobox-strip { display: flex; align-items: center; gap: 16px; margin: 22px 0 0; padding: 14px 16px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 9%, var(--card)), var(--card) 65%); }
 .aiobox-strip p { margin: 0; }
 .aiobox-strip-body { flex: 1; min-width: 0; display: grid; gap: 4px; }

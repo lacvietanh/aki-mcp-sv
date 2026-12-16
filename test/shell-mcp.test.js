@@ -113,6 +113,131 @@ async function run() {
   fs.rmSync(npmBin, { recursive: true, force: true });
   assert.throws(() => launchShim('claude', ['%PATH%'], { platform: 'win32', env: shimEnv, find: () => 'C:\\n\\claude.cmd' }), /cmd\.exe would reinterpret/);
 
+  // Balanced preset: flag-aware curl/sed/tar/zip and script-path-only node/python3/pytest
+  fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'balanced', added: [], revoked: [] } } }));
+  for (const cmd of [
+    'curl https://example.com',
+    'curl -sS https://example.com',
+    'curl -sSL -m 5 https://example.com',
+    "sed -n '1,10p' README.md",
+    'tar -czf /tmp/out.tgz scripts',
+    'zip -rq /tmp/out.zip scripts',
+    'node scripts/version.js',
+    'node --check scripts/version.js',
+    'node -v',
+    'python3 scripts/x.py --flag',
+    'pytest -q test',
+    'git add README.md',
+    'git commit -m "msg"',
+    'env FOO=1 git status',
+  ]) {
+    assert.doesNotThrow(() => allowed(cmd), `Balanced should allow: ${cmd}`);
+  }
+  for (const cmd of [
+    'curl -o /tmp/x https://example.com',
+    'curl https://example.com -o /tmp/x',
+    'curl -O https://example.com/a',
+    'curl -d a=1 https://example.com',
+    'curl -F f=@a https://example.com',
+    'curl -T a https://example.com',
+    'curl -K cfg https://example.com',
+    "sed -i 's/a/b/' README.md",
+    "sed 's/a/b/' -i README.md",
+    'tar -xf a.tar --to-command=sh',
+    'zip -T -TT sh a.zip',
+    'node -e "process.exit(0)"',
+    'node --eval="1"',
+    'node',
+    'node -',
+    'python3 -c "print(1)"',
+    'python3 -m http.server',
+    'python3',
+    'git push origin main',
+    'git reset --hard',
+    'ssh host ls',
+  ]) {
+    assert.throws(() => allowed(cmd), `Balanced should refuse: ${cmd}`);
+  }
+
+  // env de-prefixing (F2): a hand-added "env" entry never bypasses the target binary check
+  fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'safe', added: [['env', 'PATH=/usr/bin'], 'env'], revoked: [] } } }));
+  assert.doesNotThrow(() => allowed('env FOO=bar git status'), 'env prefix + allowed command passes');
+  assert.throws(() => allowed('env PATH=/x docker ps'), /"docker ps" is not in the allowlist/, 'env prefix re-checks real binary');
+  assert.throws(() => allowed('env PATH=/x rm -rf /'), /"rm -rf" is not in the allowlist/, 'env prefix cannot smuggle rm on Safe');
+  assert.throws(() => allowed('env -S "git status"'), /"env" flags/, 'env flags refused');
+  assert.throws(() => allowed('env FOO=1'), /requires a command/, 'bare env refused');
+
+  // Deny layer (E5): active across all presets (including Full), one allow + one refuse case per rule
+  fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'full', added: ['dd', 'mkfs.ext4', 'fdisk', 'parted', 'wipefs', 'diskutil', 'shutdown', 'reboot', 'halt', 'poweroff', 'killall', 'sudo', 'su', 'doas', 'chown', 'dropdb'], revoked: [] } } }));
+  for (const okCmd of [
+    'rm -rf dist',
+    'chmod -R 755 ./dist',
+    'chown -R user ./dist',
+    'dd if=/dev/zero of=/tmp/zero.bin count=1',
+    'diskutil list',
+    'ps aux',
+    'whoami',
+    'git push origin main',
+    'git push --force-with-lease origin main',
+    'git reset HEAD~1',
+    'git clean -n',
+    'npm pack',
+    'gh release create v1.0.0',
+    'docker system prune -f',
+    'kubectl delete pod mypod',
+  ]) {
+    assert.doesNotThrow(() => allowed(okCmd), `Full deny-layer allow case: ${okCmd}`);
+  }
+  for (const [badCmd, pat] of [
+    ['rm -rf /', /refused by deny guard/i],
+    ['rm -rf /*', /refused by deny guard/i],
+    ['rm -rf ~', /refused by deny guard/i],
+    ['rm -rf ..', /refused by deny guard/i],
+    ['rm --no-preserve-root /tmp/x', /refused by deny guard/i],
+    ['rm -rf', /refused by deny guard/i],
+    ['env PATH=/x rm -rf /', /refused by deny guard/i],
+    ['chmod -R 777 /', /refused by deny guard/i],
+    ['chmod -R 777 /etc', /refused by deny guard/i],
+    ['chown -R root /usr', /refused by deny guard/i],
+    ['dd if=/dev/zero of=/dev/disk0', /refused by deny guard/i],
+    ['mkfs.ext4 /dev/sda1', /refused by deny guard/i],
+    ['fdisk /dev/sda', /refused by deny guard/i],
+    ['parted /dev/sda', /refused by deny guard/i],
+    ['wipefs -a /dev/sda', /refused by deny guard/i],
+    ['diskutil eraseDisk APFS Test disk2', /refused by deny guard/i],
+    ['shutdown -h now', /refused by deny guard/i],
+    ['reboot', /refused by deny guard/i],
+    ['halt', /refused by deny guard/i],
+    ['poweroff', /refused by deny guard/i],
+    ['killall Finder', /refused by deny guard/i],
+    ['sudo ls', /refused by deny guard/i],
+    ['su -', /refused by deny guard/i],
+    ['doas ls', /refused by deny guard/i],
+    ['git push --force origin main', /refused by deny guard/i],
+    ['git push -f origin main', /refused by deny guard/i],
+    ['git reset --hard', /refused by deny guard/i],
+    ['git clean -fdx', /refused by deny guard/i],
+    ['git clean -fxd', /refused by deny guard/i],
+    ['git filter-branch --all', /refused by deny guard/i],
+    ['git filter-repo --force', /refused by deny guard/i],
+    ['git -c core.sshCommand=sh status', /refused by deny guard/i],
+    ['git config user.name test', /refused by deny guard/i],
+    ['npm publish', /refused by deny guard/i],
+    ['npm unpublish pkg@1.0.0', /refused by deny guard/i],
+    ['gh release delete v1.0.0', /refused by deny guard/i],
+    ['docker system prune --volumes', /refused by deny guard/i],
+    ['kubectl delete namespace prod', /refused by deny guard/i],
+    ['dropdb prod', /refused by deny guard/i],
+  ]) {
+    assert.throws(() => allowed(badCmd), pat, `Full deny-layer refuse case: ${badCmd}`);
+  }
+
+  // Opt-out setting shell.allowlist.denyGuards: false disables the deny layer for raw Full
+  fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'full', denyGuards: false, added: [], revoked: [] } } }));
+  assert.doesNotThrow(() => allowed('git reset --hard'));
+  assert.doesNotThrow(() => allowed('npm publish'));
+  fs.rmSync(settingsPath);
+
   console.log('shell-mcp.test.js: ok');
 }
 

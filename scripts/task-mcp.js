@@ -398,8 +398,8 @@ export async function taskStart({ command, cwd, taskId: requestedId }) {
 
   const shell = new Shell();
   const { bin, args } = shell.parse(command);
-  shell.checkPermission(bin, args);
   const dir = resolveUnderRoot(cwd);
+  shell.checkPermission(bin, args, dir);
   refuseCredentialArgs(args, dir);
 
   return startBackgroundProcess({ bin, args, cwd: dir, command, taskId: requestedId });

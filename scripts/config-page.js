@@ -8,6 +8,7 @@ import { renderIdentityField } from './identity-panel.js';
 import { TEMP_TTL_MS, TEMP_EXTEND_MS } from './oauth.js';
 import { addableRefusedHosts, formatRefusedBanner } from './oauth-callbacks.js';
 import { gatePort } from './userdata.js';
+import { PRESET_NAMES, PRESET_META } from './allowlist.js';
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const AKI_DIR = path.join(os.homedir(), '.aki');
@@ -588,9 +589,13 @@ ${field('Install command', RULES_INSTALL_CMD)}
 </div>
 </section>
 
-<section id="s6"><h2>6 · Allowed shell commands</h2>
-<p class="helptext"><strong>This is a guardrail for weak or overeager models, not a lock against you.</strong> It lets them work without approval prompts while keeping them off destructive commands; convenience comes first, so widen it freely for your own needs. Commands run as your user, so they can read what you can. Chips allow any subcommand; click a chip to restrict it to specific subcommands. Adding write commands (${copyEl('rm')}, ${copyEl('git commit')}…) widens access. A restricted <code>git</code> row lets <code>branch</code>, <code>tag</code> and <code>remote</code> run in their read forms only; press <em>any</em> to allow every git command.</p>
-<p class="helptext"><strong>What each limit covers:</strong> this list bounds the shell command tool only. Section 5 (folders) bounds the file, search and git tools and where shell commands may run. The AGY and Kiro tools run in a locked mode of their own. Details: <code>docs/feat/tools.md</code>.</p>
+<section id="s6">
+<h2>6 · Allowed shell commands</h2>
+<p class="helptext"><strong>This is a guardrail for weak or overeager models, not a lock against you.</strong> Pick a starting preset — <strong>Safe</strong> (read-only inspection default), <strong>Balanced</strong> (local file ops, <code>git add/commit/fetch</code>, GET-only <code>curl</code>, <code>sed</code> without <code>-i</code>, and script-path-only <code>node</code>/<code>python3</code>/<code>pytest</code>), or <strong>Full</strong> (all normal dev/ops tools and bare interpreters; a malicious model is not contained) — then edit chips and rows freely. Switching presets applies immediately, keeps custom commands you added by hand, and offers one-click Undo. Chips allow any subcommand; click a chip to restrict it to specific subcommands. A restricted <code>git</code> row lets <code>branch</code>, <code>tag</code> and <code>remote</code> run in their read forms only; press <em>any</em> to allow every git command.</p>
+<p class="helptext"><strong>Seatbelt deny layer &amp; limits:</strong> across all presets, a tokenized argv seatbelt still refuses irreversible commands (<code>rm -rf /</code> or <code>~</code>, <code>chmod/chown -R</code> on system dirs, raw disk formatting, <code>shutdown</code>/<code>killall</code>, <code>sudo</code>/<code>su</code>/<code>doas</code>, <code>git push --force</code> / <code>reset --hard</code> / <code>clean -fdx</code> / <code>-c</code>, <code>npm publish</code>, <code>gh release delete</code>), and <code>env VAR=val …</code> always re-checks the real target binary. It is a seatbelt, not a sandbox: it checks tokenized <code>argv</code> only and cannot see inside <code>python3 -c</code>, <code>node -e</code>, <code>osascript</code>, <code>make</code>, or a script the model just wrote — which is why inline code-execution primitives stay absent from Safe and Balanced. Section 5 (folders) bounds the file, search and git tools and where shell commands may run. Details: <code>docs/feat/security.md</code>.</p>
+<div class="tier-switch preset-switch" id="presetBar" role="group" aria-label="Shell allowlist preset">
+${PRESET_NAMES.map((p) => `  <button type="button" class="tier-btn${p === 'safe' ? ' active' : ''}" data-preset="${esc(p)}" data-label="${esc(PRESET_META[p].label)}" aria-pressed="${p === 'safe' ? 'true' : 'false'}"><span class="tier-title">${esc(PRESET_META[p].label)}</span><span class="tier-sub">${esc(PRESET_META[p].caption)}</span></button>`).join('\n')}
+</div>
 <input type="text" id="cmdFilter" placeholder="filter commands…">
 <div class="chips" id="cmdChips"></div>
 <div class="flist" id="cmdRows"></div>

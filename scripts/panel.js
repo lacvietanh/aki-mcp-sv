@@ -14,7 +14,7 @@ import { readUserCallbacks, addUserCallback, removeUserCallback, listRefused } f
 import { logSecurity, readSecurityLog } from './security-log.js';
 import { LOG_DEFAULTS, loadLogSettings, normalizeLogSettings } from './tool-call-log.js';
 import { listCallers } from './callers.js';
-import { loadAllowlist, loadAllowlistDirs, readSettings, writeSettings, DEFAULT_ALLOWLIST } from './allowlist.js';
+import { loadAllowlistState, loadAllowlistDirs, readSettings, writeSettings, PRESETS, PRESET_NAMES, PRESET_META, isFlagRule, normalizeFlagRule, resolvePresetName, toStored } from './allowlist.js';
 import { getRoots, containedIn } from './roots.js';
 import { funnelStatus } from './tailscale.js';
 import { SETTINGS_PATH, USER_DIR, INGRESS_CONFIG_PATH, CLOUDFLARED_CRED_PATH, readIngressConfig, gatePort } from './userdata.js';
@@ -271,11 +271,18 @@ function setRateLimit(limits) {
 // Whatever lands here becomes the gate shell-mcp checks, and a wrong type reads as "no restriction", not as an error.
 function validateAllowlist(allowlist) {
   if (!allowlist || typeof allowlist !== 'object' || Array.isArray(allowlist)) throw new Error('allowlist must be a JSON object');
+  const normalized = {};
   for (const [bin, subs] of Object.entries(allowlist)) {
-    const ok = subs === null || (Array.isArray(subs) && subs.every((s) => typeof s === 'string'));
-    if (!ok) throw new Error(`"${bin}": must be null (any subcommand) or an array of strings`);
+    if (!bin || typeof bin !== 'string') throw new Error('command name must be a non-empty string');
+    if (subs === null || (Array.isArray(subs) && subs.every((s) => typeof s === 'string'))) {
+      normalized[bin] = subs;
+    } else if (isFlagRule(subs)) {
+      normalized[bin] = normalizeFlagRule(subs);
+    } else {
+      throw new Error(`"${bin}": must be null (any subcommand), an array of strings, or a valid flag rule`);
+    }
   }
-  return allowlist;
+  return normalized;
 }
 
 function validatePaths(paths) {
@@ -286,23 +293,47 @@ function validatePaths(paths) {
   return paths.map((p) => path.normalize(p));
 }
 
-const sameSubs = (a, b) =>
-  a === null || b === null ? a === b : Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
-
-// Diff against DEFAULT_ALLOWLIST so a deleted default lands in `revoked`, not silently back to default. `added` is the 2-level array (string = any, [bin, ...subs] = restricted): no hand-written null.
-const entryOf = ([bin, subs]) => (subs === null ? bin : [bin, ...subs]);
-function toStored(effective) {
-  const added = Object.entries(effective)
-    .filter(([bin, subs]) => !(bin in DEFAULT_ALLOWLIST) || !sameSubs(subs, DEFAULT_ALLOWLIST[bin]))
-    .map(entryOf);
-  const revoked = Object.keys(DEFAULT_ALLOWLIST).filter((bin) => !(bin in effective));
-  return { added, revoked };
+function setShellAllowlist(allowlist, preset) {
+  const settings = readSettings();
+  const prevStored = settings.shell?.allowlist;
+  const activePreset = preset !== undefined ? resolvePresetName(preset) : resolvePresetName(prevStored?.preset);
+  settings.shell = { ...settings.shell, allowlist: toStored(allowlist, activePreset, prevStored) };
+  writeSettings(settings);
+  return loadAllowlistState();
 }
 
-function setShellAllowlist(allowlist) {
-  const settings = readSettings();
-  settings.shell = { ...settings.shell, allowlist: toStored(allowlist) };
-  writeSettings(settings);
+function switchShellAllowlistPreset(rawPreset) {
+  if (typeof rawPreset !== 'string' || !PRESET_NAMES.includes(rawPreset)) {
+    throw new Error(`preset must be one of: ${PRESET_NAMES.join(', ')}`);
+  }
+  const prev = loadAllowlistState();
+  const previous = { preset: prev.preset, allowlist: prev.effective };
+  const nextBase = PRESETS[rawPreset];
+  const nextEffective = { ...nextBase };
+  let customKept = 0;
+  for (const [bin, rule] of Object.entries(prev.overrides)) {
+    if (bin === 'env') continue;
+    if (!(bin in prev.base) && !(bin in nextBase)) {
+      nextEffective[bin] = rule;
+      customKept += 1;
+    }
+  }
+  const added = Object.keys(nextEffective).filter((b) => !(b in prev.effective)).length;
+  const removed = Object.keys(prev.effective).filter((b) => !(b in nextEffective)).length;
+  const nextState = setShellAllowlist(nextEffective, rawPreset);
+  const label = PRESET_META[rawPreset]?.label || rawPreset;
+  const keptNote = customKept > 0 ? ` · ${customKept} custom kept` : '';
+  return {
+    ok: true,
+    preset: nextState.preset,
+    edited: nextState.edited,
+    added,
+    removed,
+    customKept,
+    effective: nextState.effective,
+    previous,
+    message: `${label} applied · +${added} −${removed}${keptNote}`,
+  };
 }
 
 // A zone is read-only to the file tools (roots.js refuseTrustedZone), so one holding the data dir would lock setting.json and every ss file out of them.
@@ -426,13 +457,18 @@ function refreshLocalVersions(updateInfo) {
 }
 
 export const ROUTES = {
-  'GET /api/state': async (body, ctx) => ({
-    // Same call shell/find_path/search_content enforce with (roots.js:getRoots()), so the list can never show a set that isn't the live one.
-    paths: getRoots(),
-    allowlist: loadAllowlist(),
-    trustedDirs: loadAllowlistDirs(),
-    ingressConfig: readIngressConfig(),
-  }),
+  'GET /api/state': async (body, ctx) => {
+    const allowState = loadAllowlistState();
+    return {
+      // Same call shell/find_path/search_content enforce with (roots.js:getRoots()), so the list can never show a set that isn't the live one.
+      paths: getRoots(),
+      preset: allowState.preset,
+      allowlistEdited: allowState.edited,
+      allowlist: allowState.effective,
+      trustedDirs: loadAllowlistDirs(),
+      ingressConfig: readIngressConfig(),
+    };
+  },
   'GET /api/tailscale': async () => funnelStatus(gatePort()),
   // Same function aki__postman_status calls (scripts/postman/postman-mcp.js) — one status shape, two readers.
   'GET /api/postman-status': async () => getDaemonStatus(),
@@ -458,9 +494,14 @@ export const ROUTES = {
     return { ok: true, message: 'saved — shell, find, and search pick this up on their next call' };
   },
   'POST /api/allowlist': async (body) => {
-    setShellAllowlist(validateAllowlist(body.allowlist));
-    return { ok: true, message: `saved allowlist to ${SETTINGS_PATH}` };
+    const nextPreset = body?.preset !== undefined ? body.preset : undefined;
+    if (nextPreset !== undefined && (typeof nextPreset !== 'string' || !PRESET_NAMES.includes(nextPreset))) {
+      throw new Error(`preset must be one of: ${PRESET_NAMES.join(', ')}`);
+    }
+    const nextState = setShellAllowlist(validateAllowlist(body?.allowlist), nextPreset);
+    return { ok: true, preset: nextState.preset, allowlistEdited: nextState.edited, message: `saved allowlist to ${SETTINGS_PATH}` };
   },
+  'POST /api/allowlist/preset': async (body) => switchShellAllowlistPreset(body?.preset),
   // No hub restart: shell-mcp reads allowlistDirs fresh per command (checkPermission → preallowedByDir), so a save takes effect on the next run_cmd.
   'POST /api/trusted-dirs': async (body) => {
     setTrustedDirs(validateTrustedDirs(body.dirs));

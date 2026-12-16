@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning per [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **One-click shell allowlist presets (`Safe` · `Balanced` · `Full`), flag-aware rules, `env` de-prefixing, and seatbelt deny layer** (`scripts/allowlist.js`, `scripts/shell-mcp.js`, `scripts/task-mcp.js`, `scripts/roots.js`, `scripts/panel.js`, `scripts/config-page.js`, `public/panel-client.js`, `public/panel.css`, `test/allowlist-presets.test.js`, `test/shell-mcp.test.js`, `README.md`, `docs/feat/security.md`, `docs/plan/done/allowlist-presets.md`): `setting.json` `shell.allowlist` accepts an optional `preset` base (`safe` default and fresh-install behavior unchanged, `balanced` for local daily coding with flag-guarded `curl`/`sed`/`tar`/`zip` and script-path-only `node`/`python3`/`pytest`, `full` for dev/ops tools and bare interpreters) with `added`/`revoked` computed as deltas against the chosen preset (an older `<4.7` server ignores `preset` and applies deltas over `Safe`, failing closed rather than open). Panel section 6 adds one-click preset buttons (`POST /api/allowlist/preset`) that preserve custom user commands, round-trip flag rules losslessly on Save, and offer inline Undo. `shell-mcp.js` strips `env VAR=val` prefixes to check the real binary (`roots.js` also catches bare `KEY=path` credential arguments) and enforces a tokenized `argv` seatbelt (`DENY_RULES`, opt-out via `shell.allowlist.denyGuards: false`) across all presets (`tools/list` unchanged at 39 tools / `38,008` chars).
+
 ## [4.6.0] - 2026-12-16
 
 ### Added

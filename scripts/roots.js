@@ -106,7 +106,7 @@ export function refuseCredentialArgs(args, cwd) {
   for (const rawArg of args) {
     const str = String(rawArg);
     const candidates = [str];
-    if (str.startsWith('-') && str.includes('=')) {
+    if (str.includes('=')) {
       const value = str.slice(str.indexOf('=') + 1);
       if (value) candidates.push(value);
     }

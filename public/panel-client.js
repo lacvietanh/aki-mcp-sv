@@ -139,8 +139,30 @@ function addPath(value, dirty) {
 const ALWAYS_RISK = { rm: 'deletes files', rmdir: 'deletes dirs', mv: 'moves/overwrites', cp: 'can overwrite', dd: 'raw disk write', shred: 'destroys files', chmod: 'changes permissions', chown: 'changes ownership', ln: 'creates links', tee: 'writes files', truncate: 'truncates files', kill: 'kills processes', pkill: 'kills processes', killall: 'kills processes', curl: 'network write / exfil', wget: 'downloads', sh: 'runs a shell', bash: 'runs a shell', zsh: 'runs a shell', eval: 'runs code', find: '-exec/-delete escapes read-only', sort: '-o overwrites files', fd: '-x runs commands' };
 const RISK_IF_ANY = { git: 'push/commit/reset with any subcommand', npm: 'install/publish with any subcommand', pip: 'install with any subcommand', node: '-e runs arbitrary code', python: '-c runs arbitrary code', python3: '-c runs arbitrary code' };
 
+let currentPreset = 'safe';
+
+function renderPresetBar(preset, edited) {
+  currentPreset = preset || 'safe';
+  document.querySelectorAll('#presetBar [data-preset]').forEach((btn) => {
+    const active = btn.dataset.preset === currentPreset;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    const titleEl = btn.querySelector('.tier-title');
+    if (titleEl) titleEl.textContent = btn.dataset.label + (active && edited ? ' (edited)' : '');
+  });
+}
+
+const isFlagRuleObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.flags));
+
+function describeFlagRule(rule) {
+  if (rule.leadingOnly && rule.requirePositional && rule.flags.length === 0) return '[script path only — inline eval flags refused]';
+  const flags = rule.flags.length ? `flags: ${rule.flags.join(' ')}` : 'no flags';
+  return `[flag-guarded — ${flags}]`;
+}
+
 function markAllowDirty() {
   document.querySelector('[data-act="saveAllowlist"]').classList.add('primary');
+  renderPresetBar(currentPreset, true);
   say('msgAllow', 'unsaved changes', false);
 }
 
@@ -188,17 +210,40 @@ function addRow(bin, subs) {
   document.getElementById('cmdRows').append(row);
 }
 
-// A non-empty subcommand list is a row; everything else is a chip. The level is inferred from the data, never stored as a null.
+function addFlagRow(bin, rule) {
+  const row = document.createElement('div');
+  row.className = 'cmdrow'; row.dataset.bin = bin; row.dataset.flagRule = JSON.stringify(rule);
+  if (ALWAYS_RISK[bin]) { row.classList.add('risk-hi'); row.title = '⚠ ' + ALWAYS_RISK[bin]; }
+  const name = document.createElement('span');
+  name.className = 'cmd-bin'; name.textContent = bin;
+  const subI = document.createElement('input');
+  subI.type = 'text'; subI.className = 'cmd-subs'; subI.value = describeFlagRule(rule); subI.readOnly = true;
+  subI.title = 'Preset flag guard; press "edit" to replace with subcommands or "any" to allow all flags';
+  const edit = document.createElement('button');
+  edit.type = 'button'; edit.textContent = 'edit'; edit.title = 'replace flag guard with a subcommand list';
+  edit.onclick = () => { row.remove(); addRow(bin, []); markAllowDirty(); document.querySelector('#cmdRows .cmdrow:last-child .cmd-subs')?.focus(); };
+  const any = document.createElement('button');
+  any.type = 'button'; any.textContent = 'any'; any.title = 'collapse to a chip (allow any subcommand)';
+  any.onclick = () => { row.remove(); addChip(bin); markAllowDirty(); };
+  const x = document.createElement('button');
+  x.type = 'button'; x.title = `Remove ${bin}`; x.setAttribute('aria-label', `Remove ${bin}`);
+  x.append(icon('xmark')); x.onclick = () => { row.remove(); markAllowDirty(); };
+  row.append(name, subI, edit, any, x);
+  document.getElementById('cmdRows').append(row);
+}
+
+// A non-empty subcommand list or flag rule is a row; everything else is a chip. The level is inferred from the data, never stored as a null.
 function renderAllowlist(map) {
   document.getElementById('cmdChips').innerHTML = '';
   document.getElementById('cmdRows').innerHTML = '';
   for (const bin of Object.keys(map).sort()) {
-    if (Array.isArray(map[bin]) && map[bin].length) addRow(bin, map[bin]);
+    if (isFlagRuleObj(map[bin])) addFlagRow(bin, map[bin]);
+    else if (Array.isArray(map[bin]) && map[bin].length) addRow(bin, map[bin]);
     else addChip(bin);
   }
 }
 
-// Chips + rows are the source of truth on save; a row with an empty list collapses to null (any), matching validateAllowlist server-side.
+// Chips + rows are the source of truth on save; a row with an empty list collapses to null (any), and untouched flag rows round-trip their rule object losslessly.
 function collectAllowlist() {
   const map = {};
   const add = (bin, subs) => {
@@ -208,10 +253,52 @@ function collectAllowlist() {
   };
   for (const chip of document.querySelectorAll('#cmdChips .chip')) add(chip.dataset.bin, null);
   for (const row of document.querySelectorAll('#cmdRows .cmdrow')) {
+    if (row.dataset.flagRule) {
+      add(row.dataset.bin, JSON.parse(row.dataset.flagRule));
+      continue;
+    }
     const subs = row.querySelector('.cmd-subs').value.trim();
     add(row.dataset.bin, subs ? subs.split(/\s+/) : null);
   }
   return map;
+}
+
+async function applyPresetSwitch(btn) {
+  const targetPreset = btn.dataset.preset;
+  const allBtns = [...document.querySelectorAll('#presetBar [data-preset]')];
+  allBtns.forEach((b) => (b.disabled = true));
+  try {
+    const res = await api('POST', '/api/allowlist/preset', { preset: targetPreset });
+    renderPresetBar(res.preset, res.edited);
+    renderAllowlist(res.effective);
+    filterCommands(document.getElementById('cmdFilter').value);
+    document.querySelector('[data-act="saveAllowlist"]').classList.remove('primary');
+    const msgEl = document.getElementById('msgAllow');
+    msgEl.className = 'msg ok';
+    msgEl.replaceChildren(document.createTextNode(res.message + ' · '));
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'undo-link';
+    undoBtn.textContent = 'Undo';
+    undoBtn.onclick = async () => {
+      undoBtn.disabled = true;
+      try {
+        const u = await api('POST', '/api/allowlist', { allowlist: res.previous.allowlist, preset: res.previous.preset });
+        renderPresetBar(u.preset, u.allowlistEdited);
+        renderAllowlist(res.previous.allowlist);
+        filterCommands(document.getElementById('cmdFilter').value);
+        document.querySelector('[data-act="saveAllowlist"]').classList.remove('primary');
+        say('msgAllow', `undone — restored ${u.preset}`, true);
+      } catch (e) {
+        say('msgAllow', e.message, false);
+      }
+    };
+    msgEl.append(undoBtn);
+  } catch (e) {
+    say('msgAllow', e.message, false);
+  } finally {
+    allBtns.forEach((b) => (b.disabled = false));
+  }
 }
 
 // Editable trust zones: scripts under them run without a command row, and the file tools cannot write into them.
@@ -264,7 +351,9 @@ function filterCommands(q) {
 
 async function loadState() {
   const s = await api('GET', '/api/state');
+  renderPresetBar(s.preset || 'safe', Boolean(s.allowlistEdited));
   renderAllowlist(s.allowlist);
+  document.querySelectorAll('#presetBar [data-preset]').forEach((btn) => { btn.onclick = () => applyPresetSwitch(btn); });
   renderTrustedDirs(s.trustedDirs || []);
   s.paths.forEach((p) => addPath(p));
   document.getElementById('newCmd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); ACTIONS.addCmd(); } };
@@ -1003,7 +1092,8 @@ const ACTIONS = {
   },
   saveAllowlist: (btn) => act(btn, 'msgAllow', async () => {
     const allowlist = collectAllowlist();
-    const { message } = await api('POST', '/api/allowlist', { allowlist });
+    const { message, preset, allowlistEdited } = await api('POST', '/api/allowlist', { allowlist, preset: currentPreset });
+    renderPresetBar(preset || currentPreset, Boolean(allowlistEdited));
     btn.classList.remove('primary');
     return message;
   }),
