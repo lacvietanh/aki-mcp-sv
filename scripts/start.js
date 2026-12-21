@@ -143,59 +143,103 @@ if (updateInfo.rule.updateAvailable) bar(`[update] akidevrule ${updateInfo.rule.
 let panel;
 let cloudflared = null;
 let shuttingDown = false;
+const isExplicitTunnel = Boolean(tunnelCred);
+let liveOrigin = origin;
+let liveIngress = origin ? ingressMode : null;
+let liveIngressError = null;
+let lockWritten = false;
+let actualPanelPortCache = Number(panelPort);
+const lockStartedAt = new Date().toISOString();
+
+// Saved panel ingress follows local-first-mcp-architecture.md § 1.2: cloudflared failure degrades loudly to Local-only
+// while keeping the panel + local MCP alive and preserving instance.json pid/startedAt (contract R-4/RA-1).
+// Explicit `--tunnel` CLI invocations keep fail-loud shutdown(1) so scripts/automation never silently degrade.
+function handleCloudflaredFailure(code, message) {
+  if (isExplicitTunnel) {
+    console.error(`[start] ${message}`);
+    return shutdown(1);
+  }
+  const savedOrigin = savedIngress?.origin || liveOrigin || null;
+  liveOrigin = null;
+  liveIngress = null;
+  liveIngressError = { code, message, savedOrigin };
+  cloudflared = null;
+  console.warn(`[start] ${message} — running Local-only (http://127.0.0.1:${gatePort}/mcp); open the panel (Section 0) to fix or clear the saved tunnel`);
+  if (lockWritten) {
+    writeLock({ pid: process.pid, panelPort: actualPanelPortCache, gatePort: Number(gatePort), token: panelToken, version, origin: null, ingress: null, startedAt: lockStartedAt });
+  }
+}
 
 function spawnCloudflared(credPath) {
   let tunnelId;
   try {
     tunnelId = JSON.parse(readFileSync(credPath, 'utf8')).TunnelID;
   } catch (e) {
-    console.error(`[start] cannot read tunnel credentials at ${credPath}: ${e.message}`);
-    return shutdown(1);
+    handleCloudflaredFailure('BAD_CRED', `cannot read tunnel credentials at ${credPath}: ${e.message}`);
+    return null;
   }
   if (!tunnelId) {
-    console.error(`[start] ${credPath} has no TunnelID — not a cloudflared credentials file`);
-    return shutdown(1);
+    handleCloudflaredFailure('BAD_CRED', `${credPath} has no TunnelID — not a cloudflared credentials file`);
+    return null;
   }
   // Single-service run without a config file: --url stands in for the yml `ingress` rule, port fixed to the gatekeeper.
   const child = spawn('cloudflared', ['tunnel', 'run', '--cred-file', credPath, '--url', `http://127.0.0.1:${gatePort}`, tunnelId], { stdio: 'inherit', windowsHide: true });
   child.on('error', (e) => {
-    console.error(e.code === 'ENOENT'
-      ? '[start] `cloudflared` not found — install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
-      : `[start] cloudflared failed to start: ${e.message}`);
-    shutdown(1);
+    const msg = e.code === 'ENOENT'
+      ? '`cloudflared` not found — install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
+      : `cloudflared failed to start: ${e.message}`;
+    handleCloudflaredFailure(e.code || 'SPAWN_ERROR', msg);
   });
-  child.on('exit', (code) => { if (!shuttingDown) { console.error(`[start] cloudflared exited (code ${code}) — tunnel down`); shutdown(1); } });
+  child.on('exit', (code) => {
+    if (!shuttingDown && !liveIngressError) {
+      handleCloudflaredFailure(`EXIT_${code ?? 'SIGNAL'}`, `cloudflared exited (code ${code}) — tunnel down`);
+    }
+  });
   return child;
 }
 
 // Build the tools server at boot so a registration-time crash (bad tool schema, kiro-cli missing from PATH) fails loud at startup, not on the first tool call.
+let gateServer = null;
 warmToolsServer();
 if (ingressMode === 'cloudflared') cloudflared = spawnCloudflared(cloudflaredCredPath);
 // In-process gatekeeper (docs/plan/done/consolidate-mcp-tool-processes.md, Part B); a fatal listen error tears the whole stack down via shutdown, leaving no orphan.
 // Always binds 127.0.0.1:<port> so local tools connect with or without a public ingress; a resolved `origin` makes OAuth discovery live from boot.
-let gateServer = null;
-useIngress(ingressMode);
+useIngress(liveIngress || ingressMode);
 try {
-  gateServer = startGatekeeper(origin, () => shutdown(1));
+  gateServer = startGatekeeper(() => liveOrigin, () => shutdown(1));
 } catch (e) {
   console.error(`[start] gatekeeper failed to start on 127.0.0.1:${gatePort}: ${e.message}`);
   shutdown(1);
 }
-if (origin) {
-  console.log(`[start] Ingress attached — remote MCP URL: ${origin}/mcp`);
+if (liveOrigin) {
+  console.log(`[start] Ingress attached — remote MCP URL: ${liveOrigin}/mcp`);
 } else {
   console.log(`[start] Mode: Pure Local-First (http://127.0.0.1:${gatePort}/mcp) — no internet exposure`);
 }
 
-panel = startPanel({ port: Number(panelPort), token: panelToken, origin, ingress: ingressMode, client, passphrase, updateInfo, isDev, onFatal: () => shutdown(1) });
+panel = startPanel({
+  port: Number(panelPort),
+  token: panelToken,
+  origin: liveOrigin,
+  ingress: liveIngress,
+  client,
+  passphrase,
+  updateInfo,
+  isDev,
+  onFatal: () => shutdown(1),
+  getIngressState: () => ({ origin: liveOrigin, ingress: liveIngress, ingressError: liveIngressError }),
+  onSaveIngress: () => { liveIngressError = null; },
+  onClearIngress: () => { liveIngressError = null; },
+});
 // Listen errors arrive asynchronously; opening the browser before both servers bind would land this run's token on whatever instance already owns the port (403 "wrong token").
 const bound = (server) => new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
 await Promise.all([gateServer, panel].filter(Boolean).map(bound));
 // The panel falls back to the next free port when something else already holds the configured one
 // (panel.js); the gatekeeper port stays fixed since Tailscale/cloudflared ingress is mapped to it.
-const actualPanelPort = panel.actualPort ?? Number(panelPort);
-const panelUrl = `http://127.0.0.1:${actualPanelPort}/?t=${panelToken}`;
-writeLock({ pid: process.pid, panelPort: actualPanelPort, gatePort: Number(gatePort), token: panelToken, version, origin, ingress: origin ? ingressMode : null });
+actualPanelPortCache = panel.actualPort ?? Number(panelPort);
+const panelUrl = `http://127.0.0.1:${actualPanelPortCache}/?t=${panelToken}`;
+writeLock({ pid: process.pid, panelPort: actualPanelPortCache, gatePort: Number(gatePort), token: panelToken, version, origin: liveOrigin, ingress: liveIngress, startedAt: lockStartedAt });
+lockWritten = true;
 // Escape hatch for automated runs (bootstrap smoke tests) that must not pop a browser window — off by default, normal `npm start` is unaffected.
 if (process.env.MCP_SKIP_BROWSER_OPEN) {
   console.log(`[start] MCP_SKIP_BROWSER_OPEN set — not opening a browser (panel: ${panelUrl})`);
@@ -206,6 +250,7 @@ if (process.env.MCP_SKIP_BROWSER_OPEN) {
     console.error(`[start] could not auto-open the panel (open manually: ${panelUrl}): ${e.message}`);
   }
 }
+console.log(`[start] Ready · Local MCP: http://127.0.0.1:${gatePort}/mcp · Web MCP: ${liveOrigin ? `${liveOrigin}/mcp` : 'Local-only (configure in Panel Section 0)'} · Panel: ${panelUrl}`);
 
 function shutdown(code = 0) {
   if (shuttingDown) return;

@@ -2,7 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { esc } from './html.js';
-import { aioboxInstalled, AIOBOX_PANEL, AIOBOX_CONNECT } from './aiobox-guide.js';
+import { aioboxInstalled, AIOBOX_PANEL, AIOBOX_CONNECT, AIOBOX_TUNNEL } from './aiobox-guide.js';
 import { IDENTITY, appliedKeys } from './mcp-name.js';
 import { renderIdentityField } from './identity-panel.js';
 import { TEMP_TTL_MS, TEMP_EXTEND_MS } from './oauth.js';
@@ -181,7 +181,7 @@ export const CODEX_TABLE = `[mcp_servers.${IDENTITY.key}]`;
 // Codex CLI (~/.codex/config.toml): `http_headers` carries a static bearer so the snippet is copy-paste-ready with no env var to export.
 export const codexBlock = (url, token) => `${CODEX_TABLE}\nurl = "${url}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }`;
 
-export function renderPanel({ origin, ingress = 'funnel', client, passphrase, token, accessToken, repoRoot, rulesDir, userDir, updateInfo = {}, savedIngress = null, isDev = false }) {
+export function renderPanel({ origin, ingress = 'funnel', ingressError = null, client, passphrase, token, accessToken, repoRoot, rulesDir, userDir, updateInfo = {}, savedIngress = null, isDev = false }) {
   const url = origin ? `${origin}/mcp` : 'not available yet, see section 0';
   const localUrl = localMcpUrl();
   const localBearerJson = httpBearerJson(localUrl, accessToken);
@@ -193,9 +193,8 @@ export function renderPanel({ origin, ingress = 'funnel', client, passphrase, to
   const codexToml = codexBlock(localUrl, accessToken);
   const ecoHalf = Math.ceil(ECOSYSTEM.length / 2);
   const funnelMode = ingress === 'funnel';
-  // Tab 3 (Hosted domain) never becomes the active ingress here — the service it needs is a separate, not-yet-built project.
-  const activeIngressTab = funnelMode ? 'tailscale' : 'owned';
-  const ingressLabel = funnelMode ? 'Tailscale Funnel' : ingress === 'cloudflared' ? 'Cloudflare tunnel' : 'PUBLIC_ORIGIN (your own edge)';
+  const activeIngressTab = ingressError || ingress === 'cloudflared' || ingress === 'public-origin' ? 'owned' : 'tailscale';
+  const ingressLabel = funnelMode ? 'Tailscale Funnel' : ingress === 'cloudflared' ? 'Cloudflare tunnel' : ingress === 'public-origin' ? 'PUBLIC_ORIGIN (your own edge)' : 'Local-only (no public ingress)';
   const mcpUpd = updateInfo.mcp || {};
   const ruleUpd = updateInfo.rule || {};
   const mcpVer = mcpUpd.current || '?';
@@ -253,16 +252,17 @@ ${updateBanner}
 </ol>
 </section>
 
-<section id="s0" class="collapsible-card${origin ? ' is-complete' : ''}"><details class="collapsible"${origin ? '' : ' open'}>
-<summary><span class="collapse-heading">0 · Remote ingress (Web &amp; Mobile AI) — optional</span>${origin ? '<span class="done-tag">ingress active</span>' : '<span class="done-tag" style="color:var(--muted);border-color:var(--line)">optional · local is live</span>'}<span class="collapse-icon" aria-hidden="true"></span></summary>
+<section id="s0" class="collapsible-card${origin ? ' is-complete' : ''}"><details class="collapsible"${origin && !ingressError ? '' : ' open'}>
+<summary><span class="collapse-heading">0 · Remote ingress (Web &amp; Mobile AI) — optional</span>${origin ? '<span class="done-tag">ingress active</span>' : ingressError ? '<span class="rulebadge warn">tunnel error · local is live</span>' : '<span class="done-tag" style="color:var(--muted);border-color:var(--line)">optional · local is live</span>'}<span class="collapse-icon" aria-hidden="true"></span></summary>
 <div class="collapse-body">
-<p class="helptext">${origin ? `AkiMCP is live at ${copyEl(origin)} through <strong>${esc(ingressLabel)}</strong>. Expand this card only when you need to change ingress.` : `Local clients already work with no setup: the engine is live on <span class="mono">127.0.0.1</span>. Configure ingress here <em>only</em> so web AIs, in a browser or on a phone, can reach this computer over the internet. Restart after switching ingress.`}</p>
-${ingress === 'cloudflared' ? '' : `<p class="helptext"><strong>Cloudflare Tunnel is the recommended ingress</strong> (the "Owned public origin" tab): it holds a steadier connection, carries more bandwidth and answers from a far larger global network than Tailscale Funnel. Funnel needs no domain and <span class="mono">npm start</span> sets it up by itself, so it is what runs until you choose otherwise.</p>`}
+${ingressError ? `<div class="updbar" id="ingressErrorBanner" role="alert"><div class="updrow"><strong>Saved tunnel failed — running Local-only</strong><span>${esc(ingressError.savedOrigin ? `${ingressError.savedOrigin}: ` : '')}${esc(ingressError.message)}</span><button type="button" data-act="clearTunnel">Clear saved tunnel</button></div><p class="helptext" style="margin:6px 0 0">Local AI apps still work on <span class="mono">127.0.0.1:${gatePort()}</span>. Fix or install <span class="mono">cloudflared</span> and restart, or clear the saved tunnel above.</p></div>` : ''}
+<p class="helptext">${origin ? `AkiMCP is live at ${copyEl(origin)} through <strong>${esc(ingressLabel)}</strong>. Expand this card only when you need to change ingress.` : `Local AI apps already work with no setup on <span class="mono">127.0.0.1</span>. Configure ingress here <em>only</em> for web or mobile AIs, then restart AkiMCP.`}</p>
+<p class="helptext">Three ways to expose Web AI: <strong>Tailscale Funnel</strong> (try free now, no domain), <strong>Managed Stable Address</strong> (${esc(AIOBOX_TUNNEL.introShort)}), or <strong>Cloudflare Tunnel</strong> (free DIY with your own domain — steadier and faster than Tailscale).</p>
 
 <nav class="tabs" role="tablist">
-  <button type="button" class="tab${activeIngressTab === 'tailscale' ? ' active' : ''}" data-tab="tailscale">Tailscale + Funnel</button>
-  <button type="button" class="tab${activeIngressTab === 'owned' ? ' active' : ''}" data-tab="owned">Owned public origin · recommended</button>
-  <button type="button" class="tab${activeIngressTab === 'aiobox' ? ' active' : ''}" data-tab="aiobox">Hosted domain</button>
+  <button type="button" class="tab${activeIngressTab === 'tailscale' ? ' active' : ''}" data-tab="tailscale">Tailscale Funnel · try free</button>
+  <button type="button" class="tab${activeIngressTab === 'aiobox' ? ' active' : ''}" data-tab="aiobox">${esc(AIOBOX_TUNNEL.tabLabel)}</button>
+  <button type="button" class="tab${activeIngressTab === 'owned' ? ' active' : ''}" data-tab="owned">Cloudflare Tunnel · own domain</button>
 </nav>
 
 <div class="tabpane${activeIngressTab === 'tailscale' ? ' active' : ''}" id="tab-tailscale">
@@ -281,32 +281,35 @@ ${field('Re-sync command', `tailscale funnel --https=443 off && tailscale serve 
 </div>
 
 <div class="tabpane${activeIngressTab === 'owned' ? ' active' : ''}" id="tab-owned">
-<p class="helptext">Replaces Tailscale entirely; OAuth and the tool suite stay the same.</p>
-<h3 class="subh">Have a Cloudflare tunnel credentials JSON?</h3>
+<p class="helptext">Replaces Tailscale entirely; OAuth and the tool suite stay the same. Works with your own Cloudflare domain or a <span class="mono">cred.json</span> from AIObox.</p>
+<h3 class="subh">Upload a Cloudflare tunnel credentials JSON</h3>
+<p class="helptext">Use the <strong>Credentials JSON</strong> created by <span class="mono">cloudflared tunnel create</span> (contains <span class="mono">TunnelID</span>) — <strong>not</strong> a Cloudflare Zero Trust Dashboard token.</p>
 <div class="row"><label>cred.json</label><input type="file" id="tunnelCredFile" accept="application/json,.json"></div>
 <div class="row"><label>Origin</label><input type="text" id="tunnelOriginInput" placeholder="https://your-host"></div>
 <div class="acts"><button type="button" class="primary" data-act="saveTunnel">Save ingress</button><span class="msg" id="msgTunnel"></span></div>
 <div id="savedIngressBox"></div>
-<p class="helptext">No tunnel yet? <a href="${MCP_REPO_URL}#exposing-to-the-internet" target="_blank" rel="noopener">README: Exposing to the internet</a>.</p>
+<details class="adv">
+  <summary>Need a Cloudflare tunnel? 3-command setup (own domain)</summary>
+  <p class="helptext" style="margin-top:8px">Install <a href="https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/" target="_blank" rel="noopener">cloudflared</a>, then run these three commands once. Upload the JSON file printed at <span class="mono">~/.cloudflared/&lt;TunnelID&gt;.json</span> above.</p>
+  ${field('1 · Sign in', 'cloudflared tunnel login')}
+  ${field('2 · Create tunnel', 'cloudflared tunnel create akimcp')}
+  ${field('3 · Route DNS', 'cloudflared tunnel route dns akimcp mcp.yourdomain.com')}
+  <p class="helptext">Full details: <a href="${MCP_REPO_URL}#exposing-to-the-internet" target="_blank" rel="noopener">README: Exposing to the internet</a>.</p>
+</details>
 <h3 class="subh">Or: any HTTPS edge you already run</h3>
 <p class="helptext">Set <span class="mono">PUBLIC_ORIGIN</span> in <span class="mono">.env</span> (copy from <span class="mono">.env.example</span>), or prefix the start command: ${copyEl('PUBLIC_ORIGIN=https://your-host npm start')}</p>
 </div>
 
 <div class="tabpane${activeIngressTab === 'aiobox' ? ' active' : ''}" id="tab-aiobox">
-<p>Pick a domain and subdomain, then request it via Messenger; setup is manual, not self-serve yet.</p>
-<p class="helptext">Worth it over the free Tailscale + Funnel tab if you want a short, memorable URL instead of Tailscale's auto-generated *.ts.net hostname.</p>
-<div class="row"><label>Subdomain</label><div class="domain-pick">
-<input type="text" id="subdomainInput" placeholder="yourname" maxlength="20">
-<select id="tldSelect">
-<option value="akitao.com" data-price="24">akitao.com</option>
-<option value="akinet.me" data-price="19">akinet.me</option>
-<option value="aiobox.app" data-price="12">aiobox.app</option>
-<option value="akimcp.top" data-price="2" selected>akimcp.top</option>
-<option value="akimcp.cfd" data-price="1" data-note="EXPIRED AUG 13 2027">akimcp.cfd</option>
-</select>
-<span class="helptext" id="domainPrice" style="margin:0;flex:0 0 auto;white-space:nowrap"></span>
-</div></div>
-<div class="acts"><button type="button" class="primary" data-act="registerDomain">Request via Messenger ↗</button><span class="msg" id="msgDomain"></span></div>
+<div class="updbar">
+  <h3 class="subh" style="margin-top:0">${esc(AIOBOX_TUNNEL.headline)}</h3>
+  <p>${esc(AIOBOX_TUNNEL.summary)}</p>
+  <p class="helptext">${esc(AIOBOX_TUNNEL.pricing)}</p>
+  <div class="acts">
+    <a class="btnlink primary" href="${esc(AIOBOX_TUNNEL.url)}" target="_blank" rel="noopener noreferrer">${esc(AIOBOX_TUNNEL.cta)} ↗</a>
+  </div>
+</div>
+<p class="helptext" style="margin-top:10px">${esc(AIOBOX_TUNNEL.returnCue)} <button type="button" class="undo-link" data-switch-tab="owned">${esc(AIOBOX_TUNNEL.returnCta)}</button></p>
 </div>
 </div>
 </details>
@@ -322,6 +325,7 @@ ${secretField('Access token', accessToken)}
 <p class="helptext">One access token serves every client. <strong>Roll token</strong> replaces it: AIs connected with the passphrase refresh on their own (ClickUp may need one reconnect), but a token pasted as a fixed bearer (a local snippet below) stops working until it is pasted again. Connect Notion with the passphrase like the other web AIs, never with a pasted token. <strong>Roll &amp; sign out all clients</strong> also revokes refresh, so every AI must reconnect with the passphrase; use it if the token may have leaked. <strong>Roll passphrase</strong> issues a new one: the old passphrase stops authorizing new connections, while already-connected AIs keep working; use it if the passphrase may have leaked. Temporary tokens (Web → Any HTTP chat) expire on their own or are revoked one by one; <strong>Roll &amp; sign out all clients</strong> revokes them too.</p>
 <div class="updbar updrow" id="refusedCallbackBanner" role="status" aria-live="polite"${refusedHosts.length ? '' : ' hidden'}><span id="refusedCallbackText">${esc(formatRefusedBanner(refusedHosts))}</span> <button type="button" data-act="openOtherAi">Open Web → Other AI (sign-in)</button></div>
 
+<p class="helptext"><strong>Verify it works (30s):</strong> once connected, ask your AI: ${copyEl('List the folders you are allowed to read on this computer.')}</p>
 <div class="tier-switch" role="group" aria-label="Connector tier">
   <button type="button" class="tier-btn active" data-tier="local" aria-pressed="true" aria-controls="tabs-local"><span class="tier-title">Local · direct</span><span class="tier-sub">On this computer · 127.0.0.1 or stdio · no tunnel</span></button>
   <button type="button" class="tier-btn" data-tier="web" aria-pressed="false" aria-controls="tabs-web"><span class="tier-title">Web · needs ingress</span><span class="tier-sub">Cloud &amp; browser AIs · reaches the MCP URL via Section 0</span></button>

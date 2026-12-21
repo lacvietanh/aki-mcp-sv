@@ -35,7 +35,7 @@ The Claude Desktop app already does local file access, but ties usage to a devic
 > [!NOTE]
 > **Is this safe to run?** Nothing is installed system-wide outside user directory, no background daemon is created, and no `sudo`/administrator privileges are required. Settings and tokens live safely at `~/.aki/mcpsv/`. The shell tool is whitelist-only (see [Security](#security)). Closing the terminal window stops the server.
 
-### 1-Line Global Install (Recommended)
+### 1-Line Global Install (Recommended — Node.js ≥ 22)
 
 ```bash
 npm install -g @akinet/akimcp
@@ -47,6 +47,12 @@ Or run instantly without installing:
 ```bash
 npx @akinet/akimcp
 ```
+
+- **Local AI apps (Cursor, Claude Code, Codex, Claude app, AGY) — 60 seconds, no tunnel:** connect straight to `http://127.0.0.1:9999/mcp` (or stdio) using Panel Section 1.
+- **Web & mobile AIs (Claude.ai, ChatGPT, Gemini, Grok, Notion) — pick one public address in Panel Section 0:**
+  1. **Tailscale Funnel (try free now, no domain):** install Tailscale and sign in; `akimcp` enables Funnel on port `9999` automatically.
+  2. **Managed Stable Address (paid · AIObox Energy):** no domain or Cloudflare account needed — request at [aiobox.app/tunnels](https://aiobox.app/tunnels/) (submitting a request during manual-review beta uses 0 Energy), install `cloudflared`, upload the received `cred.json` and hostname in Panel Section 0, and restart.
+  3. **Your Own Cloudflare Tunnel (free DIY · best stability):** install `cloudflared`, run `cloudflared tunnel login` → `cloudflared tunnel create akimcp` → `cloudflared tunnel route dns akimcp mcp.yourdomain.com`, then upload `~/.cloudflared/<TunnelID>.json` (Credentials JSON, **not** a Zero Trust Dashboard token) in Panel Section 0.
 
 ### From Source (For Contributors)
 
@@ -76,7 +82,7 @@ Nothing needs preparing beforehand; `npm start` handles it:
 - **OAuth and passphrase state** in `~/.aki/mcpsv/`: generated once and reused on later runs.
 - **Funnel**: checks `tailscale funnel status`; if port `9999` isn't on yet, runs `tailscale funnel --bg 9999` (idempotent: never toggles an already-enabled port).
 - Prints the **Remote MCP server URL** and **Passphrase** used on the confirmation page when a client connects.
-- Opens the **control panel** at `http://127.0.0.1:9998/?t=<token>`. A step header maps the flow (0 Ingress · 1 Connectors · 2 Install rules · 3 Instructions · 7 Security), then the sections follow it: 0 Ingress (optional; a 3-tab ingress picker: Tailscale + Funnel / Owned public origin / Hosted domain), 1 Connectors, 2 Install akidevrule, 3 Instructions prompt, 4 Tool providers (each provider's tools, whether its app is installed, an on/off switch, Detect again), 5 allowed Folders, 6 shell allowlist (one-click Safe / Balanced / Full presets with Undo, custom delta preservation, and seatbelt deny guards), 7 Security & connection limits (rate limit settings, blocked callers and Release, registered clients with Remove, callers active since start), 8 AIObox (what the desktop app adds to AkiMCP, with a link to aiobox.app; one line when it is already installed; section 1 ends with a short version of it), 9 Logs (call log settings and the security log).
+- Opens the **control panel** at `http://127.0.0.1:9998/?t=<token>`. A step header maps the flow (0 Ingress · 1 Connectors · 2 Install rules · 3 Instructions · 7 Security), then the sections follow it: 0 Ingress (optional; a 3-tab ingress picker: Tailscale Funnel · try free / Managed Stable Address · AIObox / Cloudflare Tunnel · own domain), 1 Connectors, 2 Install akidevrule, 3 Instructions prompt, 4 Tool providers (each provider's tools, whether its app is installed, an on/off switch, Detect again), 5 allowed Folders, 6 shell allowlist (one-click Safe / Balanced / Full presets with Undo, custom delta preservation, and seatbelt deny guards), 7 Security & connection limits (rate limit settings, blocked callers and Release, registered clients with Remove, callers active since start), 8 AIObox (what the desktop app adds to AkiMCP, with a link to aiobox.app; one line when it is already installed; section 1 ends with a short version of it), 9 Logs (call log settings and the security log).
 
 The default allowed root is your **home directory** (`$HOME`, or `%USERPROFILE%` on Windows): the one folder guaranteed to exist on any machine and to hold the projects you actually want Claude to reach. In plain terms, that means the whole home folder (Desktop, Documents, Downloads, Photos, everything under it), not just the projects you meant to share. Add/remove folders from **panel section 5**: click "+ Add folder…" and type an absolute path (`/Users/you/projects` or `C:\Users\you\projects`). Saving takes effect immediately for file, search and Git tools and for the shell working directory; shell command arguments are not confined to those roots. With no non-empty saved `folders` list, set the fallback base using `MCP_DATA_DIR=/other/path npm start` (or `set MCP_DATA_DIR=D:\work` then `npm start` on Windows cmd). A non-empty saved list takes precedence over `MCP_DATA_DIR`.
 

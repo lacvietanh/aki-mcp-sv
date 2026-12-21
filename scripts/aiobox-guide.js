@@ -36,6 +36,19 @@ export const AIOBOX_CONNECT = {
   url: 'https://aiobox.app/?from=akimcp-connect',
 };
 
+// Panel section 0 tab-aiobox (Managed Stable Address); centralized here per BR-9 F1/F2/F5/F6 (no OS names, no hardcoded prices, static link).
+export const AIOBOX_TUNNEL = {
+  tabLabel: 'Managed Stable Address · AIObox',
+  introShort: 'no domain or Cloudflare account needed, paid in AIObox Energy',
+  headline: 'Managed Stable Address (Paid · AIObox Energy)',
+  summary: 'Want a steady HTTPS address without buying a domain or setting up a Cloudflare account? Request a managed tunnel from AIObox — install cloudflared, drop the credentials JSON and hostname into the Cloudflare Tunnel tab, and restart.',
+  pricing: 'Paid service billed in AIObox Energy. Submitting a request during manual-review beta uses 0 Energy; current availability and pricing live on aiobox.app/tunnels.',
+  cta: 'Request on AIObox',
+  url: 'https://aiobox.app/tunnels/?from=akimcp-panel-tunnel',
+  returnCue: 'Already have a cred.json from AIObox?',
+  returnCta: 'Upload it in the Cloudflare Tunnel tab',
+};
+
 export const aioboxInstalled = () => fs.existsSync(aioboxDir());
 export const windowsFile = () => path.join(aioboxDir(), 'cdp', 'windows.json');
 // AIObox deletes windows.json on quit but not on a crash, so it runs only while the map's appPid is alive (plan v4-first-improve D11; a reused pid reads as running).

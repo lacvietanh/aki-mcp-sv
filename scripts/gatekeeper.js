@@ -22,10 +22,18 @@ function refuse(res, retryAfterSeconds) {
 // origin: the public https origin, or null on loopback only. onFatal: a listen-socket error tears the whole stack down, so no orphaned hub is left.
 export function startGatekeeper(origin = null, onFatal, { registrationsLimiter = registrations } = {}) {
   const port = gatePort();
-  setBridgeOrigin(() => origin);
+  const getOrigin = typeof origin === 'function' ? origin : () => origin;
+  setBridgeOrigin(getOrigin);
   loadOrCreatePassphrase();
-  // No ingress, no OAuth metadata: the OAuth routes answer 503, and a newly saved ingress applies on restart (resolved at boot in start.js, by decision).
-  const meta = origin ? metadataHandlers(origin) : null;
+  // No ingress, no OAuth metadata: the OAuth routes answer 503; evaluated dynamically so async tunnel failure drops OAuth discovery immediately.
+  let cachedOrigin = null;
+  let cachedMeta = null;
+  const currentMeta = () => {
+    const o = getOrigin();
+    if (!o) return null;
+    if (o !== cachedOrigin) { cachedOrigin = o; cachedMeta = metadataHandlers(o); }
+    return cachedMeta;
+  };
   const recordFailure = (key) => {
     if (failures.record(key)) logSecurity(`caller ${key} blocked after repeated failed attempts`);
   };
@@ -35,7 +43,8 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
   };
   // RFC 6750 § 3.1: a presented token that fails gets error="invalid_token", the cue for an OAuth client to refresh; on pure loopback there is no resource metadata to advertise.
   const bearerChallenge = (tokenPresented) => {
-    const params = [tokenPresented && 'error="invalid_token"', origin && `resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`].filter(Boolean);
+    const o = getOrigin();
+    const params = [tokenPresented && 'error="invalid_token"', o && `resource_metadata="${o}/.well-known/oauth-protected-resource/mcp"`].filter(Boolean);
     return params.length ? `Bearer ${params.join(', ')}` : 'Bearer';
   };
 
@@ -65,30 +74,33 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
     // OAuth discovery + authorize are only meaningful with a public ingress (web clients). Local clients send the
     // Bearer token straight to /mcp and never touch these, so return 503 (not 404) when ingress is off.
     if ((path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp') && req.method === 'GET') {
+      const meta = currentMeta();
       if (!meta) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
       return meta.protectedResource(req, res);
     }
     if ((path === '/.well-known/oauth-authorization-server' || path === '/.well-known/oauth-authorization-server/mcp' || path === '/.well-known/openid-configuration' || path === '/.well-known/openid-configuration/mcp') && req.method === 'GET') {
+      const meta = currentMeta();
       if (!meta) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
       return meta.authorizationServer(req, res);
     }
     if (path === '/register' && req.method === 'POST') {
-      if (!origin) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
+      if (!getOrigin()) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
       const wait = registrationsLimiter.retryAfterSeconds(key);
       if (wait) return refuse(res, wait);
       registrationsLimiter.record(key);
       return handleRegister(req, res);
     }
     if (path === '/authorize' && (req.method === 'GET' || req.method === 'POST')) {
-      if (!origin) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
-      return handleAuthorize(req, res, loadOrCreatePassphrase(), origin);
+      const o = getOrigin();
+      if (!o) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
+      return handleAuthorize(req, res, loadOrCreatePassphrase(), o);
     }
     if (path === '/token' && req.method === 'POST') {
-      if (!origin) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
+      if (!getOrigin()) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
       return handleToken(req, res);
     }
     if (path === '/revoke' && req.method === 'POST') {
-      if (!origin) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
+      if (!getOrigin()) { res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Remote ingress not configured — local MCP is active at /mcp'); }
       return handleRevoke(req, res);
     }
 
@@ -155,7 +167,8 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
   });
   server.listen(port, '127.0.0.1', () => {
     log(`[gatekeeper] listening on 127.0.0.1:${port} (Local-First MCP engine active)`);
-    if (origin) log(`[gatekeeper] public ingress attached: ${origin}`);
+    const o = getOrigin();
+    if (o) log(`[gatekeeper] public ingress attached: ${o}`);
   });
 
   return server;

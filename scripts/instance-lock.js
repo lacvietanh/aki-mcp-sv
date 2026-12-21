@@ -33,8 +33,8 @@ export function isPidAlive(pid) {
 }
 
 // AIObox reads panelPort/token/origin from here (contract: docs/plan/done/IMPORTANT-akimcp-aiobox-contract.md); origin is the serving ingress, ingress.json only the panel's saved pick.
-export function writeLock({ pid, panelPort, gatePort, token, version, origin = null, ingress = null }) {
-  writeFileSync(LOCK_PATH, JSON.stringify({ pid, panelPort, gatePort, token, version, origin, ingress, startedAt: new Date().toISOString() }), { mode: 0o600 });
+export function writeLock({ pid, panelPort, gatePort, token, version, origin = null, ingress = null, startedAt = new Date().toISOString() }) {
+  writeFileSync(LOCK_PATH, JSON.stringify({ pid, panelPort, gatePort, token, version, origin, ingress, startedAt }), { mode: 0o600 });
 }
 
 export function clearLock() {

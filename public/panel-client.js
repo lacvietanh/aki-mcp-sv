@@ -1160,12 +1160,16 @@ const ACTIONS = {
     const origin = document.getElementById('tunnelOriginInput').value;
     const { message, saved } = await api('POST', '/api/ingress/cloudflared', { credContent, origin });
     renderSavedIngress(saved);
+    const errBanner = document.getElementById('ingressErrorBanner');
+    if (errBanner) errBanner.remove();
     fileInput.value = '';
     return message;
   }),
   clearTunnel: (btn) => act(btn, 'msgTunnel', async () => {
     const { message } = await api('POST', '/api/ingress/clear');
     renderSavedIngress(null);
+    const errBanner = document.getElementById('ingressErrorBanner');
+    if (errBanner) errBanner.remove();
     return message;
   }),
   updateRules: (btn) => act(btn, 'msgUpdRule', async () => {
@@ -1173,17 +1177,6 @@ const ACTIONS = {
     // Reload so the server re-renders the section-2 badge, hero version pill and update-bar from fresh state.
     setTimeout(() => location.reload(), 800);
     return message + ' — reloading';
-  }),
-  registerDomain: (btn) => act(btn, 'msgDomain', async () => {
-    const subdomain = document.getElementById('subdomainInput').value.trim();
-    if (!subdomain) throw new Error('enter a subdomain name first');
-    const select = document.getElementById('tldSelect');
-    const tld = select.value;
-    const price = select.selectedOptions[0].dataset.price;
-    const domain = subdomain + '.' + tld;
-    const text = 'Tôi cần mua subdomain ' + domain + ' (~$' + price + '/năm).';
-    window.open('https://m.me/akitaoglobal?text=' + encodeURIComponent(text), '_blank');
-    return 'opened Messenger to request ' + domain;
   }),
 };
 
@@ -1227,13 +1220,11 @@ if (restore) {
   say(restore.resultId || 'msgRoll', restore.message, true);
 }
 
-function updateDomainPrice() {
-  const opt = document.getElementById('tldSelect').selectedOptions[0];
-  const note = opt.dataset.note ? ' — ' + opt.dataset.note : '';
-  document.getElementById('domainPrice').textContent = '$' + opt.dataset.price + '/yr' + note;
-}
-document.getElementById('tldSelect').onchange = updateDomainPrice;
-updateDomainPrice();
+document.querySelectorAll('[data-switch-tab]').forEach((btn) => (btn.onclick = () => {
+  const scope = btn.closest('section');
+  const target = scope && scope.querySelector('.tab[data-tab="' + btn.dataset.switchTab + '"]');
+  if (target) target.click();
+}));
 
 const DONATE_QR = {
   momo: { src: '/QR-MOMO-LACVIETANH.jpg', alt: 'MoMo donate QR' },

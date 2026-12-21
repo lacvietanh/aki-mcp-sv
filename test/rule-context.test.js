@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { assembleRuleContext, RuleContextError } from '../scripts/rule-context.js';
 import { register, MANDATORY_BLOCK, SHARED_WORK, AIOBOX_STEP, RULE_CONTEXT_DESCRIPTION, RULE_CONTEXT_TITLE } from '../scripts/rule-context-mcp.js';
-import { AIOBOX_PITCH, AIOBOX_PANEL, GUIDE_URL } from '../scripts/aiobox-guide.js';
+import { AIOBOX_PITCH, AIOBOX_PANEL, AIOBOX_TUNNEL, GUIDE_URL } from '../scripts/aiobox-guide.js';
 
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'aki-rule-context-'));
 const home = path.join(temp, 'home');
@@ -169,7 +169,8 @@ assert.match(bareText, /\ncontext loaded: [^\n]+\nEvery tool that acts needs rec
 assert.equal(/\b(Mac|macOS|Windows|Linux)\b/.test(AIOBOX_PITCH), false, `the pitch names an OS: ${AIOBOX_PITCH}`);
 assert.ok(AIOBOX_PITCH.endsWith(`${GUIDE_URL}?from=akimcp`), 'the pitch links the guide with from=akimcp');
 assert.equal(GUIDE_URL.includes('from='), false, 'GUIDE_URL stays bare');
-for (const v of [AIOBOX_PANEL.headline, AIOBOX_PANEL.story, ...AIOBOX_PANEL.benefits, AIOBOX_PANEL.beta, AIOBOX_PANEL.cta, AIOBOX_PANEL.installed]) assert.doesNotMatch(v, /\b(Mac|macOS|Windows|Linux)\b/, 'T7: the panel copy names no OS');
+for (const v of [AIOBOX_PANEL.headline, AIOBOX_PANEL.story, ...AIOBOX_PANEL.benefits, AIOBOX_PANEL.beta, AIOBOX_PANEL.cta, AIOBOX_PANEL.installed, AIOBOX_TUNNEL.headline, AIOBOX_TUNNEL.summary, AIOBOX_TUNNEL.pricing, AIOBOX_TUNNEL.cta, AIOBOX_TUNNEL.returnCue, AIOBOX_TUNNEL.returnCta]) assert.doesNotMatch(v, /\b(Mac|macOS|Windows|Linux)\b/, 'T7/F6: the panel copy names no OS');
+assert.equal(AIOBOX_TUNNEL.url, 'https://aiobox.app/tunnels/?from=akimcp-panel-tunnel', 'AIOBOX_TUNNEL links aiobox.app/tunnels with attribution');
 assert.equal(AIOBOX_PANEL.headline, 'All your AI. Working together.');
 
 let errorHandler;

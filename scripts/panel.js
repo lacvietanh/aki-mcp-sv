@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Loopback-only, never behind the Funnel: it writes config and runs commands. Token-gated so no other browser page can POST to it.
 import http from 'node:http';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, unlinkSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -387,6 +387,15 @@ function clearSavedIngress() {
   if (existsSync(INGRESS_CONFIG_PATH)) unlinkSync(INGRESS_CONFIG_PATH);
 }
 
+export function isCloudflaredInstalled() {
+  try {
+    execFileSync('cloudflared', ['--version'], { timeout: 2000, stdio: 'ignore', windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function run(command, args, cwd) {
   return new Promise((resolve, reject) => {
     execFile(command, args, { cwd, timeout: 180_000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, stdout, stderr) =>
@@ -467,6 +476,7 @@ export const ROUTES = {
       allowlist: allowState.effective,
       trustedDirs: loadAllowlistDirs(),
       ingressConfig: readIngressConfig(),
+      ingressError: ctx?.getIngressState?.()?.ingressError ?? null,
     };
   },
   'GET /api/tailscale': async () => funnelStatus(gatePort()),
@@ -580,19 +590,26 @@ export const ROUTES = {
   // No refresh: a repo pull only lands on disk; the process keeps the old version until restart, so the banner stays as a restart reminder and clears on the next boot.
   'POST /api/pull-update': async () => ({ ok: true, message: await pullUpdate() }),
   // Ingress is decided at start.js boot, not live-switchable — saving here never restarts anything, only records the pick for the next `npm start`.
-  'POST /api/ingress/cloudflared': async (body) => {
+  'POST /api/ingress/cloudflared': async (body, ctx) => {
     const saved = saveCloudflaredIngress(body.credContent, body.origin);
-    return { ok: true, message: 'saved — restart akimcp to use this ingress', saved };
+    ctx?.onSaveIngress?.();
+    const cloudflaredInstalled = isCloudflaredInstalled();
+    const message = cloudflaredInstalled
+      ? 'saved — restart akimcp to use this ingress'
+      : 'saved — install cloudflared before restarting akimcp (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)';
+    return { ok: true, cloudflaredInstalled, message, saved };
   },
-  'POST /api/ingress/clear': async () => {
+  'POST /api/ingress/clear': async (_body, ctx) => {
     clearSavedIngress();
-    return { ok: true, message: 'cleared — restart akimcp to go back to Tailscale Funnel', saved: null };
+    ctx?.onClearIngress?.();
+    return { ok: true, message: 'cleared — restart akimcp to use Tailscale Funnel or stay Local-only', saved: null };
   },
 };
 
 const NO_STORE_ROUTES = new Set(['GET /api/access-token', 'POST /api/temp-token', 'POST /api/temp-token/reveal']);
 
-export function startPanel({ port, token, origin, ingress, client, passphrase, updateInfo, isDev = false, onFatal }) {
+export function startPanel({ port, token, origin, ingress, client, passphrase, updateInfo, isDev = false, onFatal, getIngressState, onSaveIngress, onClearIngress }) {
+  const currentIngress = () => (getIngressState ? getIngressState() : { origin, ingress, ingressError: null });
   const server = http.createServer(async (req, res) => {
     const [urlPath, query] = (req.url || '').split('?');
     const route = `${req.method} ${urlPath}`;
@@ -602,8 +619,9 @@ export function startPanel({ port, token, origin, ingress, client, passphrase, u
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('wrong token — open the URL printed in your terminal');
       }
+      const live = currentIngress();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(renderPanel({ origin, ingress, client, passphrase: loadOrCreatePassphrase(), token, accessToken: getOrIssueAccessToken(), repoRoot: REPO_ROOT, rulesDir: RULE_DIR, userDir: USER_DIR, updateInfo, savedIngress: readIngressConfig(), isDev }));
+      return res.end(renderPanel({ origin: live.origin, ingress: live.ingress, ingressError: live.ingressError, client, passphrase: loadOrCreatePassphrase(), token, accessToken: getOrIssueAccessToken(), repoRoot: REPO_ROOT, rulesDir: RULE_DIR, userDir: USER_DIR, updateInfo, savedIngress: readIngressConfig(), isDev }));
     }
 
     if (req.method === 'GET' && (await serveStatic(res, urlPath) || await serveFontAwesome(res, urlPath))) return;
@@ -614,7 +632,8 @@ export function startPanel({ port, token, origin, ingress, client, passphrase, u
 
     const headers = NO_STORE_ROUTES.has(route) ? { 'Cache-Control': 'no-store' } : undefined;
     try {
-      json(res, 200, await handler(JSON.parse((await readBody(req)) || '{}'), { updateInfo, origin }), headers);
+      const live = currentIngress();
+      json(res, 200, await handler(JSON.parse((await readBody(req)) || '{}'), { updateInfo, origin: live.origin, getIngressState: currentIngress, onSaveIngress, onClearIngress }), headers);
     } catch (e) {
       json(res, 400, { error: e.message }, headers);
     }
