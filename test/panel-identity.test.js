@@ -177,7 +177,7 @@ test('Save refuses an invalid draft and writes nothing', () => inWorld({}, (worl
   assert.equal(world.saved().identity, undefined);
 }));
 
-test('the Gemini tab documents the live /devmode flow, SPA fallback, token recovery, and confirmation cards while preserving Saved info', () => {
+test('the Gemini tab documents the live /devmode flow, SPA fallback, token recovery, and Sync schema refresh while preserving Saved info', () => {
   const { html } = getDefaultReadOnly();
   const start = html.indexOf('<div class="tabpane" id="tab-gemini">');
   assert.ok(start !== -1, '#tab-gemini exists');
@@ -192,7 +192,7 @@ test('the Gemini tab documents the live /devmode flow, SPA fallback, token recov
   assert.ok(!geminiTab.includes('+ Create new'), 'omits redundant plus sign on Create new');
   assert.ok(geminiTab.includes('Roll token') && (geminiTab.includes('Roll &amp; sign out all clients') || geminiTab.includes('Roll & sign out all clients')), 'documents Roll token vs Roll & sign out');
   assert.ok(geminiTab.includes('Authentication') && geminiTab.includes('Disconnect account') && geminiTab.includes('Use a different account') && geminiTab.includes('Reconnect'), 'documents Authentication tab recovery controls');
-  assert.ok(geminiTab.includes('Allow once') && geminiTab.includes('Always allow'), 'documents inline confirmation controls');
+  assert.ok(geminiTab.includes('marks tools as read-only for Gemini') && geminiTab.includes('without repetitive approval cards') && geminiTab.includes('Tool schemas') && geminiTab.includes('Sync schema'), 'documents Gemini hint shaping and Sync schema refresh');
   const outsideGemini = html.slice(0, start) + html.slice(end);
   assert.ok(outsideGemini.includes('https://gemini.google.com/saved-info'), 'preserves GEMINI_SETTINGS_URL in Section 3');
 });

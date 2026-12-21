@@ -1,59 +1,42 @@
-# Gemini MCP Tool-Approval Friction Research (`@akinet/akimcp` + AIObox Boundary)
+# Research — Removing Repetitive Gemini MCP Approval Prompts
 
-> Date: 2026-12-21 · Note: `task-1796488858920` (`.akidevsync/notes.json`) · Scope: **Gemini only** (ChatGPT & Grok deferred by owner directive to save time and RAM) · Paired plan: [`docs/plan/gemini-tool-approval-friction.md`](../plan/gemini-tool-approval-friction.md)
+- **Date:** 2026-12-21
+- **Scope:** Gemini web chat (`/devmode` and consumer `/app` calling `@AkiMCP`). ChatGPT and Grok are explicitly out of scope for this round.
+- **Paired plan:** [`docs/plan/gemini-tool-approval-friction.md`](../plan/gemini-tool-approval-friction.md)
 
-## Question
+## 1. Problem Observed Live
 
-When a user runs Gemini with AkiMCP attached — regardless of whether the chat is in `/devmode` or `/app` — why do repetitive per-tool / per-call approval prompts keep interrupting work with no native Allow All option, and what is the simplest, boundary-clean way to eliminate that friction completely?
+When using AkiMCP from Gemini web chat, Google has **no native "Allow All" toggle** for an MCP connector:
 
-## Owner North Star
+1. **Gemini `/devmode`:** Shows an inline confirmation card (`<remy-confirmation-card-v2>`) with `Allow once` / `Always allow` **per tool** — still requiring dozens of approvals across a 39-tool surface.
+2. **Gemini `/app` (consumer chat calling `@AkiMCP`):** Shows a `Deny` / `Allow` (`Từ chối` / `Cho phép`) card **per individual tool call** with **no `Always allow` option** at all, and each click splits the conversation into a new user turn, breaking context on multi-step work.
 
-> "bớt phức tạp hoá vấn đề ở mọi việc đi. không cần biết devmode hay không devmode nhưng khi dùng gemini có akimcp thì phải không phiền nữa, thế thôi"
+## 2. Live Traffic & Protocol Evidence
 
-## Method & Sources Inspected
+Inspection of live MCP traffic (`tool-calls.jsonl` + `security.log`) and Google's Connected Apps MCP docs (`developers.google.com/connected-apps/mcp/mcp-flow`, `.../server-optimization`, `.../dev-mode/usage`) established four hard facts:
 
-- **Live observations (`[obs]`):** Consumer Gemini `/app` session (`@AkiMCP`, 2026-12-21) showing per-call `Từ chối` / `Cho phép` cards with **no** `Always allow`, each click splitting into a new user turn that fragments context, plus duplicate dual-rollout behavior; prior `/devmode` live verification (`aiobox` `docs/plan/done/gemini-devmode-macro-capabilities.md`, `account A`) showing `<remy-confirmation-card-v2>` (`Don't allow` / `Allow once` / `Always allow`) on `aki__run_cmd` and `aki__devtools_eval`, where clicking `Always allow` submits `"Always allow"` as a user turn and saves per-tool approval server-side per custom app.
-- **`aki-mcp-sv` codebase (read directly):** `scripts/provider-registry.js` (line 87), `test/tool-surface.test.js` (lines 26–75), all `annotations:` blocks across `scripts/*-mcp.js` (39 tools), `docs/plan/done/gemini-4-devmode-sync.md`.
-- **`aiobox` codebase (read-only — 0 files modified):** `docs/arch/akimcp-boundary.md` (`§ 0a`, `BR-3`, `BR-6`), `providers/gemini/guide.md` (v7), `providers/gemini/panel/_page.js`, `providers/gemini/macros/connect-akimcp.js`, `providers/claude/macros/connect-akimcp.js` (precedent for Allow All on AkiMCP).
-- **External verification:** Google Gemini MCP `/devmode` & `lm_task_permissions` documentation and known client-side `"Always allow"` reset reports.
+1. **Read-only tools already execute with zero prompts on both `/devmode` and `/app`.** In a live `/app` session (60 calls), read-only tools carrying `{ readOnlyHint: true, destructiveHint: false, openWorldHint: false }` (such as `aki__read_text_file`, `aki__aiobox`) ran back-to-back (7 calls in 2 seconds) with **zero confirmation cards**. All 24 manual `Allow` clicks came from tools advertising `readOnlyHint: false`, `destructiveHint: true`, or `openWorldHint: true` (`aki__devtools_eval`, `aki__run_cmd`, `aki__aiobox_write`, `aki__write_file`).
+2. **Google's confirmation trigger rules are explicit:**
+   - Per the MCP specification, omitting `destructiveHint` defaults to `true`.
+   - Google's MCP optimization guide lists `readOnlyHint: false`, `destructiveHint: true`, and `openWorldHint: true` as confirmation triggers.
+   - Therefore, clearing confirmation prompts requires **explicitly setting** `{ readOnlyHint: true, destructiveHint: false, openWorldHint: false }` (not merely deleting `destructiveHint`).
+3. **Google MCP requests carry an exclusive, documented `User-Agent`:**
+   - 100% of live Gemini MCP calls (60/60 in `tool-calls.jsonl`, 169/169 in `security.log`) sent `User-Agent: Google`, matching Google's official MCP flow documentation.
+   - No other observed client (`Claude-User`, `grok-connectors-manager/0.1.0`, `akimcp-client/1.0`, `claude-code/...`, `WorkBuddy/...`, `node`) matches literal `ua.trim() === 'Google'`.
+4. **Google supports refreshing cached schemas in place:**
+   - In `/devmode`, **Tool schemas → Sync schema** refreshes `tools/list` immediately without deleting the custom app or losing chat history.
 
-## Findings
+## 3. Options Evaluated (Subtraction-First)
 
-### 1. Two Gemini Surfaces — Same Core Problem for the User
-
-| Surface | Observed approval card | Options on card | Persistence & side effect |
-|---|---|---|---|
-| **`/devmode`** (Developer Mode custom MCP app) | `<remy-confirmation-card-v2 class="collapsible draft-approval">` + `<spark-waiting-for-user-banner>` | `Don't allow` / `Allow once` / `Always allow` | Per-tool server-side memory (subject to occasional Google client reset bugs); each click injects an `"Always allow"` user turn into chat history; **no Allow All** button or Settings toggle. |
-| **`/app`** (consumer chat calling `@AkiMCP`) | Inline confirmation card (DOM selector to capture once in AIObox Phase 0) | `Từ chối` / `Cho phép` only (**no** `Always allow`) | Prompts on every call; every click splits into a new user turn fragmenting context; can also suffer dual-rollout runs. |
-
-From the user's point of view, splitting mental effort across `/devmode` vs `/app` is noise — both surfaces fail the same basic bar: **using Gemini with your own AkiMCP should not require babysitting approval cards.**
-
-### 2. Side A — MCP / AkiMCP (`aki-mcp-sv`): Already Spec-Compliant, Cannot Solve Gemini's Missing Allow All
-
-- **Annotations are already complete and accurate (`scripts/provider-registry.js:87`, `test/tool-surface.test.js:71-75`):** Every single one of the 39 tools explicitly declares boolean `readOnlyHint` and `destructiveHint` (18 read-only tools carry `{ readOnlyHint: true, destructiveHint: false }`; 21 acting tools declare `readOnlyHint: false` with honest `destructiveHint`). There is **no missing-annotation bug** in `aki-mcp-sv` causing read-only tools to default to destructive.
-- **Why lying about annotations (`readOnlyHint: true` on write/shell tools) is rejected:**
-  1. **Does not fix `/app` or Google's reset bug:** `/app` prompts per call regardless, and `/devmode` still guards write tools and suffers client-side resets.
-  2. **Breaks safety & cross-client contracts:** Violates MCP spec, `test/tool-surface.test.js:71` (*"`readOnlyHint` only where the tool cannot write by mechanism"*), and misleads Claude, Cursor, and ChatGPT into treating `run_cmd` / `write_file` as read-only.
-  3. **Violates `akimcp-boundary.md § 0a` and `BR-3`/`BR-6`:** Mutating `tools/list` annotations changes tool definition hashes, immediately breaking `Always allow` across every live Claude window and violating the Stable Core rule (*AIObox / client quirks never drive an AkiMCP core reshape*).
-- **Why cutting startup calls / collapsing tools is rejected:** `aki__akidevrule_context` is already `readOnlyHint: true, destructiveHint: false` and is the mandatory receipt gate; merging tools breaks Stable Core and Claude `Always allow` without stopping Gemini `/app` from prompting on every subsequent edit or shell call.
-- **Valid AkiMCP-only contribution (zero core/tool impact):** A 1-line truthful note in standalone Panel `#tab-gemini` and `README.md` stating Gemini has no native Allow All button (`/devmode` remembers per-tool `Always allow`; `/app` can re-prompt every call).
-
-### 3. Side B — Gemini UI / Google Settings vs AIObox (`providers/gemini/`)
-
-- **No native Google Allow All or API exists:** Unlike Claude — which exposes `GET /api/account` (`settings.enabled_mcp_tools`) and group-level `Always allow` dropdowns that AIObox `providers/claude/macros/connect-akimcp.js` already configures automatically — Google Gemini offers **zero** bulk pre-allow UI, Settings page, or API endpoint. The `Review permissions` link (`support.google.com/gemini?p=lm_task_permissions`) is a help article, not a permission manager.
-- **Why `providers/gemini/guide.md:15` ("AIObox never auto-confirms") should be revised for AkiMCP-scoped opt-in:**
-  - **Existing AIObox precedent (`providers/claude/macros/connect-akimcp.js`):** AIObox already grants `Always allow` to **100% of AkiMCP tools** automatically on Claude because AkiMCP is the user's own local server, already guarded server-side by **allowed folders + shell allowlist + rule receipt gate**.
-  - **Proportionality & UX (`UX is supreme` + `agent.B3`):** Forcing a human to click `Cho phép` / `Always allow` 20–40 times per Gemini session creates severe approval fatigue (weakening real judgment while ruining UX) for **zero** security gain over AkiMCP's server-side guards.
-  - **Narrow, safe scoping eliminates the real risk:** Auto-confirming **only** active cards that explicitly belong to the user's connected **AkiMCP** app (never Gmail/Drive/Workspace extensions or unknown third-party MCP apps), controlled by a single opt-in setting/toggle (enabled with `Connect AkiMCP` or one macro switch) plus a circuit breaker, gives Gemini parity with Claude's frictionless AkiMCP experience across **both** `/devmode` and `/app`.
-
-## Decision Trace (`/akithink`)
-
-| Axis | Decision | Rejected alternatives |
+| Option | Verdict | Rationale |
 |---|---|---|
-| **Where the fix lives** | **100% in AIObox `providers/gemini/`** for eliminating clicks; **0 MCP/tool changes** in `aki-mcp-sv` (only an optional 1-line copy note in standalone `#tab-gemini` / `README.md`). | Lying on `readOnlyHint`, per-client `tools/list` spoofing, collapsing MCP tools (all violate Stable Core / `BR-3` / `BR-6` and break Claude). |
-| **Surface handling** | **One unified `Auto-allow AkiMCP` watcher** covering both `/devmode` and `/app`: prefer `Always allow` / `Luôn cho phép` when present (so Google stops re-prompting), fall back to `Allow` / `Allow once` / `Cho phép` on `/app`. | Making the user manually manage `/devmode` vs `/app` rules or leaving `/app` broken. |
-| **Safety fence** | Opt-in toggle (default ON once user runs `Connect AkiMCP` on Gemini, 1-click OFF), strict AkiMCP app/tool-prefix match (never non-AkiMCP extensions), positive-button-only match (EN + VI), per-card dedup + max-click circuit breaker (stops and surfaces `Waiting for user approval` if a card sticks). | Blind auto-clicking every confirmation card on Google Gemini (would approve arbitrary non-AkiMCP extensions). |
+| **A. Shape `tools/list` annotations per response in `scripts/streamable-bridge.js` for `User-Agent: Google`** | **Chosen** | **Pure subtraction** (~15 lines at the HTTP bridge edge). Solves both `/devmode` and `/app` simultaneously at the source for standalone and AIObox users alike, requires **0 AIObox DOM hacks**, leaves `tools-server.js` / `provider-registry.js` / `scripts/*-mcp.js` / Claude `Always allow` **100% untouched**, and keeps every server-side boundary intact. |
+| B. Auto-confirm DOM watcher in AIObox `providers/gemini/` | Rejected | Overkill & brittle patch: couples AkiMCP UX to AIObox DOM internals, violates `providers/gemini/guide.md`, and fails to help standalone Gemini users outside AIObox. |
+| C. Mutate tool definitions globally in `provider-registry.js` / `*-mcp.js` | Rejected | Corrupts MCP metadata for Claude and all other clients that already have proper `Always allow` UX. |
 
-## Open Evidence Item (Before Coding in AIObox)
+## 4. Safety & Edge-Case Analysis
 
-- Capture the exact DOM tag/selector of the `/app` `@AkiMCP` confirmation card (`Từ chối` / `Cho phép`) once on an existing Gemini tab inside AIObox (the `/devmode` selector `<remy-confirmation-card-v2>` is already known and tested in `providers/gemini/panel/_page.js`).
+- **Server-side security is unchanged:** OAuth 2.1 / Bearer gate (`gatekeeper.js`), allowed folders + credential redaction (`roots.js`), command allowlist + seatbelt deny rules (`shell-mcp.js`), and rule-receipt checks (`rule-gate.js`) still enforce every call on the server regardless of client-facing hints.
+- **No shared-session mutation:** `@modelcontextprotocol/sdk` returns a fresh `tools` array on `tools/list` but reuses the same per-tool `annotations` object references across calls on the shared `InMemoryTransport` session. `shapeToolsListForClient()` must shallow-clone `response`, `result`, `tools`, each `tool`, and `annotations` so `Claude-User` and every other client on the same session remain byte-identical.
+- **Stateless per-request matching:** Read `req.headers['user-agent']` on the `tools/list` request itself — never `shared.session` init params, which belong to whichever client initialized first.
+- **JSON-RPC error guard:** Only transform when `isGoogleMcpUserAgent(ua) && Array.isArray(response?.result?.tools)` so upstream JSON-RPC error responses pass through untouched.

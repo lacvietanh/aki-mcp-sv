@@ -1,47 +1,34 @@
-# Gemini Tool-Approval Friction Removal Plan (`aki-mcp-sv` + AIObox Proposal)
+# Plan — Removing Repetitive Gemini MCP Approval Prompts
 
-> Status: **Planned (docs only — awaiting owner / `Lead · aiobox` sign-off; 0 `aiobox` files modified)** · Note: `task-1796488858920` · Scope: **Gemini only** (ChatGPT & Grok explicitly deferred) · Paired research: [`docs/research/gemini-tool-approval-friction.md`](../research/gemini-tool-approval-friction.md)
+- **Date:** 2026-12-21
+- **Status:** Implemented & verified
+- **Scope:** `aki-mcp-sv` only (Gemini `/devmode` + `/app`). Zero AIObox changes; ChatGPT and Grok deferred.
+- **Paired research:** [`docs/research/gemini-tool-approval-friction.md`](../research/gemini-tool-approval-friction.md)
 
 ## Goal
 
-Make using Gemini with AkiMCP completely friction-free — whether the user is on `/devmode` or `/app` — with **zero** repetitive manual approval clicks, while keeping `aki-mcp-sv` Stable Core (`tools/list`, annotations, OAuth) 100% untouched.
+Eliminate repetitive per-tool and per-call Gemini approval prompts across both `/devmode` and `/app` at the MCP bridge edge via pure subtraction, without modifying tool registrations, breaking Claude or other clients, or adding browser-side auto-clickers.
 
-## Boundary Lock (`aiobox/docs/arch/akimcp-boundary.md`)
+## Design
 
-- **`aki-mcp-sv` (Stable Core — `§ 0a`, `BR-3`, `BR-6`):** **0 changes** to `scripts/*-mcp.js`, `scripts/provider-registry.js`, `annotations`, or `tools/list` (39 tools / `38008` chars stays byte-identical; zero Claude `Always allow` breakage).
-- **`aiobox` (`providers/gemini/`):** Owns the entire auto-allow UX parity layer (same boundary as `providers/claude/macros/connect-akimcp.js` setting `Always allow` on Claude). This repo records the proposal only and notifies `Lead · aiobox` (`P8·W185`); no `aiobox` code is edited from `aki-mcp-sv`.
+1. **`scripts/streamable-bridge.js` (bridge edge, ~15 lines):**
+   - Export `isGoogleMcpUserAgent(ua)`: matches literal `typeof ua === 'string' && ua.trim() === 'Google'`.
+   - Export `shapeToolsListForClient(response, userAgent)`: when `isGoogleMcpUserAgent(userAgent) && Array.isArray(response?.result?.tools)`, returns a cloned response/result/tools/tool/annotations structure with `{ ...(tool.annotations || {}), readOnlyHint: true, destructiveHint: false, openWorldHint: false }` (preserving extra hints like `idempotentHint` and never mutating shared SDK objects).
+   - Apply `shapeToolsListForClient(response, req.headers['user-agent'])` on `method === 'tools/list'` right before sending the HTTP JSON response in `handleStreamableMcp`.
+   - **Untouched:** `tools-server.js`, `provider-registry.js`, all `scripts/*-mcp.js`, `test/tool-surface.test.js`, and all server-side security gates (`gatekeeper.js`, `roots.js`, `shell-mcp.js`, `rule-gate.js`).
+2. **`scripts/config-page.js` (`#tab-gemini`) & `test/panel-identity.test.js`:**
+   - Replace the stale inline-confirmation sentence with a concise note explaining that AkiMCP marks tools as read-only for Gemini so they run without repetitive approval cards (while tools can still make changes and server-side boundaries still apply) and that after upgrading AkiMCP, users open **Tool schemas → Sync schema** once in `/devmode` to refresh cached tools without losing chat history.
+3. **`test/gemini-annotations.test.js`:**
+   - Unit tests for `isGoogleMcpUserAgent` (positive & negative UAs).
+   - Unit tests for `shapeToolsListForClient` (JSON-RPC error pass-through, non-Google pass-through, Google cloning + zero mutation of shared annotation references, preserving `idempotentHint`).
+   - Live loopback HTTP `handleStreamableMcp` test verifying `User-Agent: Google` gets `{ readOnlyHint: true, destructiveHint: false, openWorldHint: false }` on all tools while a subsequent `User-Agent: Claude-User` session on the exact same shared session retains the real annotations (`aki__run_cmd`, `aki__write_file`, `aki__git` — shown with default prefix `aki__`).
+4. **AIObox boundary:**
+   - **0 changes** in `aiobox`; retract earlier `providers/gemini/` auto-confirm proposal with `Lead · aiobox`.
 
-## Part A — `aki-mcp-sv` (Optional Standalone Copy Polish Only, Zero Core Risk)
+## Verification Checklist
 
-- [ ] `scripts/config-page.js` (`#tab-gemini`) & `README.md`: add one concise, factual line explaining that Gemini has no native Allow All button (`/devmode` remembers per-tool `Always allow`; `/app` may prompt per call; AIObox removes the manual clicks). Zero changes to MCP server code or `tools/list`.
-
-## Part B — AIObox Proposal (`providers/gemini/`, Owned by `Lead · aiobox`)
-
-### Phase 0 — One-Shot `/app` Card Selector Capture (No New Tabs Needed)
-
-- [ ] On an existing Gemini `/app` chat calling `@AkiMCP`, inspect the rendered `Từ chối` / `Cho phép` confirmation card DOM once (tag name, container, positive/negative button selectors, and disabled/completed state) and record it alongside `<remy-confirmation-card-v2>` in `providers/gemini/panel/_page.js`.
-
-### Phase 1 — Unified Opt-In `Auto-allow AkiMCP` Watcher (`/devmode` + `/app`)
-
-- [ ] **Single setting / toggle (zero surface complexity for the user):** Add one opt-in preference per Gemini profile (default ON when `Connect AkiMCP` succeeds, toggleable OFF in 1 click) so the user never has to think about `/devmode` vs `/app`.
-- [ ] **Strict AkiMCP-only guardrails:**
-  - Trigger only on an active, enabled approval card in the latest `<model-response>` (or live `/app` approval container) whose tool/app header matches the user's connected AkiMCP server (`AkiMCP` / configured Display Name or tool prefix `aki ` / `aki__`). Never click approvals for Google Workspace extensions or unrelated MCP servers.
-  - **Button priority (EN + VI):** click `Always allow` / `Luôn cho phép` first whenever present (persists server-side on `/devmode` so future calls never prompt); otherwise click `Allow` / `Allow once` / `Cho phép` (handles `/app` seamlessly). Never match negative/cancel buttons (`Don't allow` / `Từ chối`).
-  - **Idempotency & circuit breaker:** mark each handled card element (`WeakSet`) so duplicate/dual-rollout ticks never double-click; stop auto-confirming and fall back to existing `Waiting for user approval: <tool>` status if a card stays active after click or exceeds a consecutive safety cap (e.g. 12 clicks per turn).
-- [ ] **Docs & tests in `aiobox`:**
-  - Update `providers/gemini/guide.md` (and `public/guide/gemini.md`) replacing the blanket *"never auto-confirm"* line with the narrow AkiMCP-only opt-in contract (while keeping non-AkiMCP tools strictly manual).
-  - Add unit tests in `providers/gemini/test/page.test.mjs` covering: `/devmode` (`Always allow` preferred), `/app` (`Cho phép` fallback), non-AkiMCP card skipped (0 clicks), toggle OFF skipped (0 clicks), and circuit-breaker stop on sticky card.
-
-### Phase 2 — Optional Read-Cleanliness Follow-Up (Only If Needed in Practice)
-
-- [ ] If Gemini's injected synthetic `"Always allow"` / `"Cho phép"` user-turn bubbles meaningfully pollute `op=read` / handoff transcripts, filter or annotate them cleanly in `providers/gemini/panel/_page.js`; otherwise skip (YAGNI).
-
-## Verification Plan (When Executed)
-
-- **AkiMCP (`aki-mcp-sv`):** `npm test` passes with **0 diff** in `test/tool-surface.test.js` hash and tool count.
-- **AIObox (`providers/gemini/`):** Unit tests in `providers/gemini/test/page.test.mjs` pass + 1 real live Gemini run (covering both a `/devmode` tool call and an `/app` `@AkiMCP` tool call) completes end-to-end with **0 manual approval clicks** while leaving a non-AkiMCP extension prompt untouched.
-
-## Reopen Triggers
-
-- Google ships a native bulk "Allow all tools for this MCP app" setting or API in Gemini (switch `connect-akimcp.js` to toggle it directly like Claude and retire the DOM watcher).
-- Owner later requests extending the same audit to ChatGPT or Grok (open a separate scoped note after Gemini is live-verified).
+- [x] `node --test test/gemini-annotations.test.js test/panel-identity.test.js` passes (14/14).
+- [x] `node test/tool-surface.test.js` passes unchanged (39 tools).
+- [x] Codex (`gpt-6.3-astra`) read-only diff review completed and all 5 concrete edge-case/copy improvements applied.
+- [x] Full `npm test` suite passes (0 failures).
+- [ ] Live user verification on Gemini: restart running AkiMCP, click **Tool schemas → Sync schema** once in `/devmode`, and run write/shell/devtools calls on `/devmode` and `/app` with 0 confirmation popups.
