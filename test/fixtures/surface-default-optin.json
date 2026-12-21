@@ -4,7 +4,7 @@
       {
         "name": "aki__agy_run",
         "title": "Antigravity CLI",
-        "description": "Delegate to local agy CLI. Flash tier (default: newest Flash high, override agy.defaultModel): retrieval/reading only, never judgment. Pro-tier models: single-turn advisory with mode=\"plan\" when the active plan includes them (check list=\"capabilities\" for account/tier/quota). Default mode: \"plan\" (read-only by mechanism). Include a BLOCKED-on-tool-failure clause in prompt and treat empty output as silent denial. Long runs (>2m): set background=true and track via aki__task_manage. Name exact paths (agy resolves outside cwd); prompt is one verbatim arg.",
+        "description": "Delegate to local agy CLI. Light tier (default, picked from the live model list; override agy.defaultModel): retrieval/reading only, never judgment. Pro-tier models: single-turn advisory with mode=\"plan\" when the active plan includes them (check list=\"capabilities\" for account/tier/quota). Default mode: \"plan\" (read-only by mechanism). Include a BLOCKED-on-tool-failure clause in prompt and treat empty output as silent denial. Long runs (>2m): set background=true and track via aki__task_manage. Name exact paths (agy resolves outside cwd); prompt is one verbatim arg.",
         "inputSchema": {
           "type": "object",
           "properties": {

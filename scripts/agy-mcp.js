@@ -7,7 +7,7 @@ import { readSettings } from './allowlist.js';
 import { findOnPath } from './find-on-path.js';
 import { ok, err, fail } from './mcp-tool.js';
 import { served } from './mcp-name.js';
-import { capabilities, refresh, defaultFlashModel, explainMissingModel } from './agy-capabilities.js';
+import { capabilities, refresh, defaultDiscoveryModel, explainMissingModel } from './agy-capabilities.js';
 import { startBackgroundProcess } from './task-mcp.js';
 
 const DEFAULT_MODES = ['plan'];
@@ -26,13 +26,13 @@ function loadAllowedModes() {
   return Array.isArray(configured) && configured.length ? configured : DEFAULT_MODES;
 }
 
-// Model resolved at call time (D2/B5a): explicit arg wins; else setting.json agy.defaultModel; else newest Flash high (fallback medium) from caps (passed in by list to avoid double-spawn).
+// Model resolved at call time (D2/B5a): explicit arg wins; else setting.json agy.defaultModel; else the discovery default from caps (passed in by list to avoid double-spawn).
 async function resolveModel(explicit, cwd, caps = null, store = undefined) {
   if (explicit) return explicit;
   const configured = readSettings().agy?.defaultModel;
   if (typeof configured === 'string' && configured) return configured;
   const resolvedCaps = caps ?? await capabilities({ cwd, ...(store ? { store } : {}) });
-  return defaultFlashModel(resolvedCaps.models);
+  return defaultDiscoveryModel(resolvedCaps.models);
 }
 
 function run(args, cwd, timeoutMs) {
@@ -126,7 +126,7 @@ function describe(modes) {
   const modeClause = readOnly
     ? 'Default mode: "plan" (read-only by mechanism). '
     : `Modes allowed: ${modes.join(', ')} — only "plan" is read-only; it is the default. `;
-  return 'Delegate to local agy CLI. Flash tier (default: newest Flash high, override agy.defaultModel): retrieval/reading only, never judgment. ' +
+  return 'Delegate to local agy CLI. Light tier (default, picked from the live model list; override agy.defaultModel): retrieval/reading only, never judgment. ' +
     'Pro-tier models: single-turn advisory with mode="plan" when the active plan includes them (check list="capabilities" for account/tier/quota). ' +
     modeClause +
     'Include a BLOCKED-on-tool-failure clause in prompt and treat empty output as silent denial. ' +

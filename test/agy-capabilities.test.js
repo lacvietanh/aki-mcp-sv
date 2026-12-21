@@ -8,7 +8,7 @@ import * as agyCaps from '../scripts/agy-capabilities.js';
 import {
   parseModels,
   parseHelpEnum,
-  defaultFlashModel,
+  defaultDiscoveryModel,
   parseAuthEmail,
   parseUsageJson,
   parseFrameText,
@@ -51,12 +51,26 @@ const MODELS_PRO_2026_11_21 = [
   'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
 ].join('\n') + '\n';
 
+// Recorded from agy 1.6.1 on a paid Google AI Pro plan (2026-12-19): no Flash, no Argon.
+const MODELS_PRO_2026_12_19 = [
+  'gemini-4-neon-high\tGemini Neon (High)',
+  'gemini-4-carbon-high\tGemini Carbon (High)',
+  'gemini-helium-low\tGemini Helium (Low)',
+  'gemini-helium-medium\tGemini Helium (Medium)',
+  'gemini-helium-high\tGemini Helium (High)',
+  'gemini-helium-xhigh\tGemini Helium (XHigh)',
+  'gemini-4-hydrogen-high\tGemini Hydrogen (High)',
+  'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+  'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+  'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
+].join('\n') + '\n';
+
 const MODELS_STARTER = [
-  'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)',
-  'gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)',
-  'gemini-3.8-flash-high\tGemini 3.8 Flash (High)',
-  'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
-  'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
+  'gemini-helium-low\tGemini Helium (Low)',
+  'gemini-helium-medium\tGemini Helium (Medium)',
+  'gemini-helium-high\tGemini Helium (High)',
+  'gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)',
+  'gemini-4-hydrogen-high\tGemini Hydrogen (High)',
 ].join('\n') + '\n';
 
 const MODELS_WITH_PROGRESS = 'Fetching available models...\n' + MODELS_PRO_2026_11_21;
@@ -137,11 +151,12 @@ async function runTests() {
   assert.deepEqual(parseHelpEnum(HELP_2026_11_21, 'mode'), ['accept-edits', 'auto', 'plan']);
   assert.deepEqual(parseHelpEnum(HELP_2026_11_21, 'output-format'), ['text', 'json', 'stream-json']);
 
-  // defaultFlashModel: prefers newest flash-high (numeric compare 3.10 > 3.9), falls back to flash-medium, ignores non-flash.
-  assert.equal(defaultFlashModel(proModels), 'gemini-3.8-flash-high');
-  assert.equal(defaultFlashModel([{ id: 'gemini-3.9-flash-high' }, { id: 'gemini-3.10-flash-high' }]), 'gemini-3.10-flash-high');
-  assert.equal(defaultFlashModel([{ id: 'gemini-3.8-flash-low' }, { id: 'gemini-3.8-flash-medium' }]), 'gemini-3.8-flash-medium');
-  assert.equal(defaultFlashModel([{ id: 'gemini-4-argon-high' }]), null);
+  // defaultDiscoveryModel: -high before -medium, newest version first (numeric compare 4.10 > 4.9); null when the light family is not listed.
+  assert.equal(defaultDiscoveryModel(parseModels(MODELS_PRO_2026_12_19)), 'gemini-helium-high');
+  assert.equal(defaultDiscoveryModel([{ id: 'gemini-helium-low' }, { id: 'gemini-helium-medium' }]), 'gemini-helium-medium');
+  assert.equal(defaultDiscoveryModel([{ id: 'gemini-4.9-helium-high' }, { id: 'gemini-4.10-helium-high' }]), 'gemini-4.10-helium-high');
+  assert.equal(defaultDiscoveryModel([{ id: 'gemini-3.8-flash-high' }, { id: 'gemini-helium-medium' }]), 'gemini-helium-medium', 'a listed older family never outranks the light family');
+  assert.equal(defaultDiscoveryModel(proModels), null, 'an older family is not a fallback');
 
   // Changed format falls back to null (pass-through), never throws.
   assert.equal(parseModels('[{"id":"x"}]'), null);
@@ -311,9 +326,9 @@ async function runTests() {
   assert.match(m1.message, /Antigravity Starter Quota/);
   assert.match(m1.message, /Google AI Pro/);
 
-  const m2 = explainMissingModel('gemini-4-carbon-high', 'Google AI Pro', proModels);
+  const m2 = explainMissingModel('gemini-4-argon-high', 'Google AI Pro', proModels);
   assert.equal(m2.kind, 'plan_mismatch');
-  assert.match(m2.message, /Google AI Ultra/);
+  assert.match(m2.message, /available on: Enterprise\)/);
 
   const m3 = explainMissingModel('gemini-4-neon-high', null, starterModels);
   assert.equal(m3.kind, 'plan_mismatch');
@@ -323,15 +338,16 @@ async function runTests() {
   assert.equal(m4.kind, 'unknown_model', 'Pro user typing wrong Pro model id gets unknown_model, not plan_mismatch');
   assert.doesNotMatch(m4.message, /available on:/);
 
-  const m5 = explainMissingModel('gemini-3.8-flash-typo', 'Antigravity Starter Quota', starterModels);
-  assert.equal(m5.kind, 'unknown_model', 'un-gated flash family has no plan-mismatch row');
+  for (const id of ['gemini-helium-typo', 'gemini-4-hydrogen-typo']) {
+    assert.equal(explainMissingModel(id, 'Antigravity Starter Quota', starterModels).kind, 'unknown_model', `${id}: a family on every plan has no plan-mismatch row`);
+  }
 
   // B1: VALUE_COMPLAINT anchored to model/tier context; --mode plan must stay false.
   assert.ok(VALUE_COMPLAINT.test('invalid model selection: nope conflicts with --effort'));
   assert.ok(VALUE_COMPLAINT.test('Error: model gemini-4-neon-high is not available on your current plan'));
   assert.ok(VALUE_COMPLAINT.test('Error: plan tier does not include model gemini-4-argon-high'));
-  assert.ok(!VALUE_COMPLAINT.test('Resource exhausted: quota for model gemini-3.8-flash-high'));
-  assert.ok(!VALUE_COMPLAINT.test('Command failed: agy --mode plan --model gemini-3.8-flash-high --effort high -p hello'));
+  assert.ok(!VALUE_COMPLAINT.test('Resource exhausted: quota for model gemini-helium-high'));
+  assert.ok(!VALUE_COMPLAINT.test('Command failed: agy --mode plan --model gemini-helium-high --effort high -p hello'));
   assert.ok(!VALUE_COMPLAINT.test('Command failed: agy --mode plan -p hello'));
 
   // kiro MODEL_COMPLAINT unchanged.

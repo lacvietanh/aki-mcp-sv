@@ -27,10 +27,7 @@ export function resolvePresetName(name) {
   return typeof name === 'string' && PRESET_NAMES.includes(name) ? name : 'safe';
 }
 
-// Entry forms:
-//   1. bare string          -> null (any subcommand / argument, subject to deny seatbelt)
-//   2. [bin, ...subs]       -> string[] (args[0] must be one of subs)
-//   3. { bin, flags, ... }  -> normalized flag-rule object (flag-aware / script-path-only)
+// Entry forms: bare string -> null, [bin, ...subs] -> string[], or { bin, flags, ... } -> flag rule.
 export function isFlagRule(v) {
   return (
     isPlainObject(v) &&
@@ -56,7 +53,7 @@ export function normalizeFlagRule(rule) {
   return out;
 }
 
-// find/sort/fd excluded from Safe on purpose: their flags escape read-only (find -exec/-delete, sort -o, fd -x) and the args[0] gate can't restrain a flag; aki__find_path/aki__search_content cover read-only lookup.
+// find/sort/fd stay out of Safe (flags escape read-only); aki__find_path/search_content cover lookup.
 // Unix tools work as-is on macOS/Linux, and on Windows once Git for Windows is installed (find-on-path.js adds its usr\bin to PATH).
 const SAFE_GIT_SUBS = [
   'status', 'log', 'diff', 'show', 'branch', 'remote', 'blame', 'check-ignore',
@@ -139,7 +136,7 @@ const BALANCED_SHARED = [
 const FULL_SHARED = [
   'git', 'curl', 'sed', 'tar', 'zip', 'node', 'python3', 'pytest', 'npx',
   'npm', 'pnpm', 'yarn', 'pip', 'pip3',
-  'ssh', 'scp', 'rsync', 'docker', 'kubectl', 'make', 'gh', 'wrangler', 'firebase', 'awk', 'find',
+  'ssh', 'scp', 'rsync', 'docker', 'kubectl', 'make', 'gh', 'wrangler', 'firebase', 'awk', 'find', 'codex', 'claude',
 ];
 
 const fullPlatformExtra = (platform) =>
@@ -201,7 +198,7 @@ export function entryFromRule(bin, rule) {
 }
 
 // Diff against the chosen preset base so a deleted default lands in `revoked`, not silently back to default.
-// When preset === 'safe', omits `preset` unless requested by callers that store it; Wait: keeping `preset` only when !== 'safe' keeps Safe byte-compatible with v3 while Balanced/Full fail closed to Safe on older servers.
+// Omit `preset` for Safe (v3 compatible); Balanced/Full fail closed to Safe on older servers.
 export function toStored(effective, preset = 'safe', prevStored = null) {
   const resolvedPreset = resolvePresetName(preset);
   const base = PRESETS[resolvedPreset];
@@ -250,10 +247,7 @@ export function writeSettings(settings) {
   fs.renameSync(tmp, SETTINGS_PATH);
 }
 
-// Normalizes stored shapes to { preset, overrides, revoked }:
-//   v3+ { preset?, added:[entries], revoked, denyGuards? }
-//   v2  { overrides:{bin:null|array}, revoked }
-//   v1  flat map { bin: null|array }
+// Normalizes v1/v2/v3+ stored allowlist shapes to { preset, overrides, revoked }.
 function normalizeOverrideMap(raw) {
   const out = {};
   if (!isPlainObject(raw)) return out;
@@ -322,7 +316,7 @@ export function isDenyGuardsEnabled() {
   return loadAllowlistState().denyGuards;
 }
 
-// The folder SSoT twin of loadAllowlist(): setting.json is authoritative, read fresh on every call (roots.js:getRoots()) so a folder add/remove is live on the next tool call, the same way an allowlist edit already is.
+// Folder SSoT twin of loadAllowlist(): read fresh from setting.json on every call.
 // An empty return (no `folders` key yet, e.g. a fresh install) is not "no restriction" — it signals the caller to fall back to its own safe default; roots.js owns that fallback, not this function.
 export function loadFolders() {
   const stored = readSettings().folders;
@@ -331,7 +325,7 @@ export function loadFolders() {
   return [...new Set(resolved)];
 }
 
-// Second, directory-scoped trust mechanism alongside the name allowlist: any executable/script under these zones runs without a per-file entry, so installed Aki skills work on every machine with no settings edit. Zones are installer-owned (rule corpus + skills), and the file tools refuse to write into them (roots.js:resolveRealWritable), so write + run can never chain into code execution.
+// Installer-owned read-only trust zones (roots.js refuses writes here) so installed Aki skills run.
 const DEFAULT_ALLOWLIST_DIRS = ['~/.claude/skills', '~/.aki/akidevrule'];
 const expandTilde = (p) => (p === '~' ? os.homedir() : /^~[/\\]/.test(p) ? path.join(os.homedir(), p.slice(2)) : p);
 

@@ -48,8 +48,9 @@ export function parseHelpEnum(text, flag) {
   return values.length ? values : null;
 }
 
-// Discovery default (Q3 / D2): newest gemini-<n>-flash-high (numeric segment compare so 3.10 beats 3.9), falling back to -flash-medium when -high is absent; null when neither exists.
-const versionKey = (v) => v.split('.').map(Number);
+// Discovery default: the light family every plan lists, -high before -medium, newest version first (4.10 beats 4.9); null when the account does not list it.
+const DISCOVERY_FAMILY = 'helium';
+const versionKey = (v = '0') => v.split('.').map(Number);
 function versionGreater(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] ?? 0;
@@ -69,10 +70,13 @@ function newestMatching(models, pattern) {
   }
   return best;
 }
-export function defaultFlashModel(models) {
+export function defaultDiscoveryModel(models) {
   if (!Array.isArray(models)) return null;
-  return newestMatching(models, /^gemini-(\d+(?:\.\d+)?)-flash-high$/)
-    ?? newestMatching(models, /^gemini-(\d+(?:\.\d+)?)-flash-medium$/);
+  for (const level of ['high', 'medium']) {
+    const id = newestMatching(models, new RegExp(`^gemini-(?:(\\d+(?:\\.\\d+)?)-)?${DISCOVERY_FAMILY}-${level}$`));
+    if (id) return id;
+  }
+  return null;
 }
 
 // Extract the authenticated OAuth email from agy's --log-file. Raw log text never leaves the probe.
@@ -179,10 +183,10 @@ export function readLocalQuotaFrame(account, { homeDir = os.homedir(), now = Dat
   return { email: parsed.email, planTier: parsed.planTier, quota };
 }
 
-// Model-family tier requirements (B3): only plan-gated families live here (no pinned version IDs, no Starter/all-plan row).
+// Plan-gated model families only, no pinned version id and no all-plan family; source and date: docs/ref/harness-fact.md, the plan matrix.
 const GATED_MODEL_FAMILIES = [
-  { pattern: /carbon/i, plans: ['Google AI Ultra'] },
-  { pattern: /^gemini-4-|argon|neon|hydrogen|orchestrator/i, plans: ['Google AI Pro', 'Google AI Ultra'] },
+  { pattern: /argon|flash/i, plans: ['Enterprise'] },
+  { pattern: /neon|carbon|orchestrator|^claude-/i, plans: ['Google AI Pro', 'Google AI Ultra', 'Enterprise'] },
 ];
 
 function planSatisfies(planTier, requiredPlans) {

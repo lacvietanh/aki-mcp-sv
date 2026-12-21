@@ -1,6 +1,6 @@
 # CLI arm harness facts — agy & kiro
 
-> updated 2026-11-21 · v4.2.0
+> updated 2026-12-19 · v4.6.0
 
 Facts the two "arm" MCPs (`scripts/agy-mcp.js`, `scripts/kiro-mcp.js`) depend on. Each is marked and dated, because all of it is version-bound and expected to rot. Style borrowed from akidevrule's `references/harness-facts.md`, scoped to what *this* repo actually invokes.
 
@@ -9,7 +9,7 @@ Facts the two "arm" MCPs (`scripts/agy-mcp.js`, `scripts/kiro-mcp.js`) depend on
 
 If a fact changes, revisit the code that encodes it rather than patching around it.
 
-## agy (Antigravity CLI 1.5.13+ — verified live on 1.5.14) — `scripts/agy-mcp.js`
+## agy (Antigravity CLI 1.5.13+ — verified live on 1.5.14; model, plan and quota facts re-read on 1.6.1) — `scripts/agy-mcp.js`
 
 Fully runnable on this machine; facts are [obs] unless noted.
 
@@ -21,7 +21,8 @@ How agy and the Antigravity IDE load MCP servers (config file, transports, permi
 |---|---|---|
 | `-p`/`--print` takes the prompt as its **value**, so it must be the **last** arg — anything after it is swallowed into the prompt, not parsed as a flag, and the call returns a confident, unrelated answer with no error. | 2026-11-21 | `agy-mcp.js` pushes `-p` last, after `--mode`/`--model`/`--effort`/`--output-format`/`--print-timeout`. |
 | `--mode plan` is read-only **by mechanism**, not by prompt wording. It is the only mode enabled by default; others must be opted in via `setting.json → agy.allowedModes` (changing `allowedModes` takes an AkiMCP restart to redraw description and `readOnlyHint`). `readOnlyHint: true` remains true while `plan` is the sole allowed mode; `background: true` writes only bookkeeping/log files under `USER_DIR`, never repository files. | 2026-11-21 | `agy-mcp.js` `DEFAULT_MODES=['plan']`, allowlist gate, `describe(modes)`. |
-| The default model is **not pinned**: resolved at call time as `setting.json → agy.defaultModel`, else the newest `gemini-<n>-flash-high` the probe reports (falling back to `-flash-medium` when `-high` is absent), else no `--model` (agy's own default). `newestFlashMedium` was removed. The tool names the tier, never a model id. | 2026-11-21 | `agy-mcp.js` `resolveModel`, `agy-capabilities.js` `defaultFlashModel`. |
+| The default model is **not pinned**: resolved at call time as `setting.json → agy.defaultModel`, else the Helium `-high` the probe reports (newest version if several), then Helium `-medium`, else no `--model`, which leaves the choice to agy (which model print mode then runs is not measured). The tool names the tier, never a model id. | 2026-12-19 | `agy-mcp.js` `resolveModel`, `agy-capabilities.js` `DISCOVERY_FAMILY`, `defaultDiscoveryModel`. |
+| An unlisted `--model` id: print mode (`-p`) refuses it with exit 1, `"status":"ERROR"`, `invalid model selection … is not recognized as a known model or custom model in settings` and 0 tokens; an interactive session starts without an error on the saved model instead. | 2026-12-19 | `agy-mcp.js` `VALUE_COMPLAINT`, `runWithValueHelp`. |
 | Active account & 0-token `/usage`: `~/.gemini/google_accounts.json` is **not** authoritative for `agy` (observed pointing to a different account than `agy`'s OAuth session). `agy --log-file <tmp> --output-format json -p "/usage"` spends `0` model tokens, logs `OAuth: authenticated successfully as <email>` to `--log-file`, and emits `command.data.groups[]` (`remaining_fraction`, `reset_time`) on stdout. The temp dir is `0o700` and removed in `finally`; raw log text is never returned. | 2026-11-21 | `agy-capabilities.js` `runUsageProbe`, `parseAuthEmail`, `parseUsageJson`. |
 | Local plan tier & `.frame` fallback: `~/.gemini/antigravity-cli/aki-plan-tier/<email>` holds the plain-text plan name (e.g. `Google AI Pro`, `Antigravity Starter Quota`), and `~/.gemini/antigravity-cli/rate-limits/<email>.frame` holds 2-line NDJSON (line 1 `{email, userTier:{name}}`, line 2 `{command:{name:"usage", data:{groups}}}`). Plan tier is read from those files at call time and never inferred from quota buckets; `.frame` quota is used only as a fallback when live `/usage` fails and file mtime is ≤ 6 h. | 2026-11-21 | `agy-capabilities.js` `readLocalPlanTier`, `readLocalQuotaFrame`. |
 | Plan-mismatch checking: when an explicit `model` is missing from the live account's model list (refreshed once before rejecting), `explainMissingModel` matches gated model families (never versioned IDs) and reports a tier mismatch only when `planTier` is missing or does not include the required plan; if the current plan already includes that family, it reports an unknown model with the live list. | 2026-11-21 | `agy-capabilities.js` `explainMissingModel`, `agy-mcp.js` `validateExplicitModel`, `runWithValueHelp`. |
@@ -30,20 +31,23 @@ How agy and the Antigravity IDE load MCP servers (config file, transports, permi
 | agy's global workspace index resolves paths **outside `cwd`**, so `cwd` is not a hard scope boundary — the prompt must name exact paths. | 2026-11-21 | the `agy_run` tool description. |
 | `--output-format json` returns a JSON object with `conversation_id`, `status`, `response`, `duration_seconds`, `num_turns`, `usage{input/output/thinking/cache_read/total}` (and `command` for slash commands like `/usage`). AkiMCP exposes no resume, so `conversation_id` is informational only. | 2026-11-21 | `task-mcp.js` `applyAgySummary`, `agy-capabilities.js` `parseUsageJson`. |
 
-### Plan ↔ Model-family & Quota-group matrix (2026-11-21)
+### Plan ↔ Model-family & Quota-group matrix (2026-12-19)
 
-Reference matrix only (cross-checked with `Aki-Dev-Sync/docs/ref/fact-antigravity-quota-tiers.md`). **Code never hardcodes versioned model IDs** — `agy models` remains the runtime source of truth.
+Reference matrix only; sources: https://antigravity.google/docs/models and https://antigravity.google/docs/plans, read 2026-12-19, plus `agy models` and `/usage` on 1.6.1 (cross-checked with `Aki-Dev-Sync/docs/ref/fact-antigravity-quota-tiers.md`). **Code never hardcodes versioned model IDs** — `agy models` remains the runtime source of truth.
 
 | Plan tier | Evidence | Model families available | Quota groups observed in `/usage` |
 |---|---|---|---|
-| `Antigravity Starter Quota` (Starter) | **[obs]** | Flash tier (newest Flash), 3P Claude / GPT-OSS families (no Gemini 4 Pro/Neon/Argon/Hydrogen/Orchestrator) | Gemini Models (5h + weekly), Claude and GPT models (5h + weekly) |
-| `Google AI Pro` (Pro) | **[obs]** | Starter families + Gemini 4 Pro families (Neon, Argon, Hydrogen, Orchestrator) | Gemini Models (5h + weekly), Claude and GPT models (5h + weekly), Gemini 4 Argon (separate weekly bucket) |
-| `Google AI Ultra` (Ultra) | **[owner]** | Pro families + Carbon family (verify live via `agy models` when an Ultra account is active) | Larger shared Gemini quota bucket (Argon folded into Gemini bucket per `/usage` description) |
+| Free, Google AI Plus (agy reports `Antigravity Starter Quota`) | **[owner]** | Helium (the default), Hydrogen | refreshed weekly |
+| `Google AI Pro` | **[obs]** for a paid plan; a trial has fewer models, no Claude | Helium, Hydrogen, Neon, Carbon, Orchestrator (Neon, Carbon), Claude Opus 5.5, Claude Sonnet 5.5 | Gemini Models (5h + weekly: Helium, Hydrogen, Neon, Carbon, Orchestrator), Claude and GPT models (5h + weekly) |
+| `Google AI Ultra` | **[owner]** | same families as paid Pro | same groups, larger limits |
+| Enterprise | **[owner]** | all of the above, plus Argon, the older Gemini 3.8, 3.7 and 3.6 Flash, and Gemini 3.1 Pro | not stated |
 
-**Probe example (this machine, agy 1.5.14, Google AI Pro, 2026-11-21) — a snapshot, not a maintained list.**
-- `agy models` (23 rows, `id<TAB>label` after `Fetching available models...` on stderr): `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-argon-{low,medium,high}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-pro-orchestrator-{neon,g1-pro}`, `gemini-3.8-flash-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`, `gpt-oss-120b-medium`.
+Helium took over Hydrogen's place as the default light model on 2026-12-18; Hydrogen stays on every plan and is Orchestrator's default executor. No source says which group a Claude turn inside an Orchestrator run draws on.
+
+**Probe example (this machine, agy 1.6.1, Google AI Pro, 2026-12-19) — a snapshot, not a maintained list.**
+- `agy models` (23 rows, `id<TAB>label` after `Fetching available models...` on stderr): `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-helium-{low,medium,high,xhigh}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator` (Carbon), `claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`.
 - `agy --help`: `--effort (low|medium|high|xhigh|max)`, `--mode (accept-edits, auto, plan)`, `--output-format (text, json, stream-json)`, `--print-timeout` (default `0s`), `--log-file`.
-- `agy -p "/usage" --output-format json` (0 tokens): groups `Gemini Models` (`gemini-weekly`, `gemini-5h`), `Claude and GPT models` (`3p-weekly`, `3p-5h`), `Gemini 4 Argon` (`gemini-argon-wtu-weekly`).
+- `agy -p "/usage" --output-format json` (0 tokens): groups `Gemini Models` (`gemini-weekly`, `gemini-5h`), `Claude and GPT models` (`3p-weekly`, `3p-5h`).
 
 ## kiro (kiro-cli 2.16.2) — `scripts/kiro-mcp.js`
 

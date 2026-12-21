@@ -119,7 +119,7 @@ function ensureShared(initParams) {
   });
 }
 
-// Google's MCP client (Gemini /devmode and /app) identifies with literal `User-Agent: Google` and has no Allow All toggle; marking tools read-only/non-destructive per response avoids repetitive approval cards while keeping every server-side guard (OAuth, allowed folders, shell allowlist, receipt) enforced and leaving all other clients byte-identical.
+// Gemini MCP (`User-Agent: Google`) lacks Allow All; mark tools non-destructive per response while keeping server guards.
 export function isGoogleMcpUserAgent(ua) {
   return typeof ua === 'string' && ua.trim() === 'Google';
 }

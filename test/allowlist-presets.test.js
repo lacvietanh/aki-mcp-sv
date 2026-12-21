@@ -72,6 +72,12 @@ test('Balanced and Full presets filter by platform, exclude env, and contain no 
   assert.equal(PRESETS.full.curl, null);
   assert.equal(PRESETS.full.git, null);
   assert.equal(PRESETS.full.node, null);
+  assert.equal(PRESETS.full.codex, null);
+  assert.equal(PRESETS.full.claude, null);
+  assert.equal('codex' in PRESETS.safe, false);
+  assert.equal('claude' in PRESETS.safe, false);
+  assert.equal('codex' in PRESETS.balanced, false);
+  assert.equal('claude' in PRESETS.balanced, false);
 });
 
 test('deltas compute against chosen base, legacy { added, revoked } stays unchanged, unknown preset falls back to Safe', () => {

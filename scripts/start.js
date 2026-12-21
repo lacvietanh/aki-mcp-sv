@@ -151,9 +151,7 @@ let lockWritten = false;
 let actualPanelPortCache = Number(panelPort);
 const lockStartedAt = new Date().toISOString();
 
-// Saved panel ingress follows local-first-mcp-architecture.md § 1.2: cloudflared failure degrades loudly to Local-only
-// while keeping the panel + local MCP alive and preserving instance.json pid/startedAt (contract R-4/RA-1).
-// Explicit `--tunnel` CLI invocations keep fail-loud shutdown(1) so scripts/automation never silently degrade.
+// Saved panel ingress degrades to Local-only on cloudflared failure (R-4/RA-1); explicit `--tunnel` fails loud.
 function handleCloudflaredFailure(code, message) {
   if (isExplicitTunnel) {
     console.error(`[start] ${message}`);

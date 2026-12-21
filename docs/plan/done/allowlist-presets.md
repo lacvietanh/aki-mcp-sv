@@ -116,6 +116,3 @@ Three buttons above the chips: **Safe · Balanced · Full**, current one marked,
 - [x] E3 flag-aware entries, E4 `env` de-prefix, E5 deny layer + tests
 - [x] E6 panel API, preset buttons + Undo in section 6
 - [x] Docs, helptext, index, CHANGELOG; then `npm test` and a live panel check on macOS + Linux
-
-
-Rule files applying to this path (separate from this tool's output; applies to work in this repository only): /Volumes/DEV/pj/aki-mcp-sv/CLAUDE.md (sha256 676d5c47392b). Readable with aki__read_text_file.
