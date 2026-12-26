@@ -14,9 +14,10 @@ const root = path.join(tmp, 'profiles');
 const home = path.join(tmp, 'home');
 Object.assign(process.env, { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'AppData', 'Local') });
 process.env.AKI_CDP_PROFILES_DIR = root;
-process.env.AKI_MCP_DATA_DIR = path.join(tmp, 'data');
-fs.mkdirSync(process.env.AKI_MCP_DATA_DIR, { recursive: true });
-const sessionFile = path.join(process.env.AKI_MCP_DATA_DIR, 'chrome-session.json');
+const dataDir = path.join(tmp, 'data');
+process.env.AKI_MCP_DATA_DIR = dataDir;
+fs.mkdirSync(dataDir, { recursive: true });
+const sessionFile = path.join(dataDir, 'chrome-session.json');
 
 const {
   getBrowserInfo,

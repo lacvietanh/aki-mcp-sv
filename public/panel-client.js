@@ -35,7 +35,7 @@ async function api(method, path, body) {
     });
   } catch {
     // A dead panel process is the single most likely failure here, and the browser's own wording for it says nothing a user can act on.
-    throw new Error('could not reach the panel; check whether "npm start" is still running');
+    throw new Error('could not reach the panel; check whether AkiMCP is still running');
   }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
@@ -194,7 +194,7 @@ function addRow(bin, subs) {
   const row = document.createElement('div');
   row.className = 'cmdrow'; row.dataset.bin = bin;
   if (ALWAYS_RISK[bin]) { row.classList.add('risk-hi'); row.title = '⚠ ' + ALWAYS_RISK[bin]; }
-  if (bin === 'git') row.title = 'branch, tag and remote allow their read forms only; press "any" to allow every git command';
+  if (bin === 'git') row.title = 'branch and remote allow their read forms only, tag also a new tag where commit is listed; press "any" to allow every git command';
   const name = document.createElement('span');
   name.className = 'cmd-bin'; name.textContent = bin;
   const subI = document.createElement('input');
@@ -324,6 +324,68 @@ function renderTrustedDirs(dirs) {
   for (const dir of dirs) addTrustedDir(dir, false);
 }
 
+function markGuardDirty() {
+  document.querySelector('[data-act="saveGuard"]')?.classList.add('primary');
+  say('msgGuard', 'unsaved changes', false);
+  syncGuardProtectOff();
+}
+
+function syncGuardProtectOff() {
+  document.getElementById('guardProtectOff').hidden = document.querySelector('[data-guard-rule="protected-folder"]').checked;
+}
+
+function addGuardProtectRow(value, exists, dirty) {
+  const wrap = document.createElement('div');
+  const input = document.createElement('input');
+  input.type = 'text'; input.value = value; input.placeholder = 'full path of the folder';
+  input.setAttribute('aria-label', 'Protected folder path'); input.title = value;
+  input.oninput = () => { input.title = input.value; markGuardDirty(); };
+  wrap.append(input);
+  if (exists === false) {
+    const tag = document.createElement('span');
+    tag.className = 'guard-missing';
+    tag.textContent = 'not found yet';
+    tag.title = 'This folder does not exist on disk right now (still compared by path until it exists)';
+    wrap.append(tag);
+  }
+  const del = document.createElement('button');
+  del.type = 'button'; del.title = 'Remove protected folder'; del.setAttribute('aria-label', 'Remove protected folder');
+  del.append(icon('xmark'));
+  del.onclick = () => {
+    const next = wrap.nextElementSibling?.querySelector('button') ?? document.querySelector('[data-act="addGuardProtect"]');
+    wrap.remove();
+    next.focus();
+    markGuardDirty();
+  };
+  wrap.append(del);
+  document.getElementById('guardProtect').append(wrap);
+  if (dirty) markGuardDirty();
+}
+
+function renderCommandGuard(guard) {
+  const off = new Set(guard?.off || []);
+  document.querySelectorAll('[data-guard-rule]').forEach((box) => {
+    box.checked = !off.has(box.dataset.guardRule);
+    box.onchange = markGuardDirty;
+  });
+  const list = document.getElementById('guardProtect');
+  if (!list) return;
+  list.innerHTML = '';
+  for (const item of guard?.protect || []) {
+    const entry = typeof item === 'string' ? { path: item, exists: true } : item;
+    addGuardProtectRow(entry.path, entry.exists, false);
+  }
+  document.querySelector('[data-act="saveGuard"]')?.classList.remove('primary');
+  syncGuardProtectOff();
+  document.getElementById('guardLegacyOff').hidden = !guard?.legacyOff;
+}
+
+function collectCommandGuard() {
+  const off = [...document.querySelectorAll('[data-guard-rule]')].filter((b) => !b.checked).map((b) => b.dataset.guardRule);
+  const protect = [...document.querySelectorAll('#guardProtect input')].map((i) => i.value.trim()).filter(Boolean);
+  return { off, protect };
+}
+
 // Built via DOM nodes, not innerHTML, so the user-typed origin can never be interpreted as markup.
 function renderSavedIngress(saved) {
   const box = document.getElementById('savedIngressBox');
@@ -355,6 +417,7 @@ async function loadState() {
   renderAllowlist(s.allowlist);
   document.querySelectorAll('#presetBar [data-preset]').forEach((btn) => { btn.onclick = () => applyPresetSwitch(btn); });
   renderTrustedDirs(s.trustedDirs || []);
+  renderCommandGuard(s.guard);
   s.paths.forEach((p) => addPath(p));
   document.getElementById('newCmd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); ACTIONS.addCmd(); } };
   const tempName = document.getElementById('tempName');
@@ -370,12 +433,17 @@ async function loadTailscale() {
     setDot(el, ok);
   };
   const s = await api('GET', '/api/tailscale');
-  mark('tsInstalled', s.installed);
+  mark('tsInstalled', s.running);
   mark('tsFunnel', s.funnel);
-  if (!s.installed) return 'tailscale command not found on this machine';
-  if (!s.funnel) return 'Tailscale is installed, Funnel for port 9999 is still missing';
-  return 'ready: ' + (s.host || 'domain not available yet');
+  if (s.needsAction) throw new Error(s.message);
+  return s.message;
 }
+
+// Section 0 is folded once an address is in use, so a step that is still to be done opens it.
+const showTailscale = () => loadTailscale().then((m) => say('msgTs', m)).catch((e) => {
+  say('msgTs', e.message, false);
+  document.querySelector('#s0 details').open = true;
+});
 
 function renderPostmanState(status) {
   const dot = document.getElementById('pmDaemonDot');
@@ -1065,7 +1133,7 @@ const ACTIONS = {
     return s.message;
   }),
   newWindowPostman: (btn) => act(btn, 'msgPmDaemon', async () => (await api('POST', '/api/postman-new-window')).message),
-  addFolder: (btn) => { addPath('', true); document.querySelector('#paths input:last-of-type')?.focus(); },
+  addFolder: (btn) => { addPath('', true); document.querySelector('#paths > :last-child input')?.focus(); },
   savePaths: (btn) => act(btn, 'msgPaths', async () => {
     const paths = [...document.querySelectorAll('#paths input')].map((i) => i.value.trim()).filter(Boolean);
     if (!paths.length) throw new Error('an empty list cuts off all of Claude\'s file access; add at least one folder');
@@ -1075,12 +1143,18 @@ const ACTIONS = {
     btn.classList.remove('primary');
     return message;
   }),
-  addTrusted: () => { addTrustedDir('', true); document.querySelector('#trustedDirs input:last-of-type')?.focus(); },
+  addTrusted: () => { addTrustedDir('', true); document.querySelector('#trustedDirs > :last-child input')?.focus(); },
   saveTrusted: (btn) => act(btn, 'msgTrusted', async () => {
     const dirs = [...document.querySelectorAll('#trustedDirs input')].map((i) => i.value.trim()).filter(Boolean);
     const { message } = await api('POST', '/api/trusted-dirs', { dirs });
     btn.classList.remove('primary');
     renderTrustedDirs((await api('GET', '/api/state')).trustedDirs || []);
+    return message;
+  }),
+  addGuardProtect: () => { addGuardProtectRow('', true, true); document.querySelector('#guardProtect > :last-child input')?.focus(); },
+  saveGuard: (btn) => act(btn, 'msgGuard', async () => {
+    const { message, guard } = await api('POST', '/api/command-guard', collectCommandGuard());
+    renderCommandGuard(guard);
     return message;
   }),
   addCmd: () => {
@@ -1163,6 +1237,7 @@ const ACTIONS = {
     const errBanner = document.getElementById('ingressErrorBanner');
     if (errBanner) errBanner.remove();
     fileInput.value = '';
+    showTailscale();
     return message;
   }),
   clearTunnel: (btn) => act(btn, 'msgTunnel', async () => {
@@ -1170,6 +1245,7 @@ const ACTIONS = {
     renderSavedIngress(null);
     const errBanner = document.getElementById('ingressErrorBanner');
     if (errBanner) errBanner.remove();
+    showTailscale();
     return message;
   }),
   updateRules: (btn) => act(btn, 'msgUpdRule', async () => {
@@ -1240,8 +1316,8 @@ document.querySelectorAll('.qr-tab').forEach((btn) => (btn.onclick = () => {
 renderSavedIngress(SAVED_INGRESS);
 
 // One failed /api/state leaves three sections blank, so the failure is reported next to each of them.
-loadState().catch((e) => ['msgPaths', 'msgAllow', 'msgTrusted', 'msgRules'].forEach((id) => say(id, e.message, false)));
-loadTailscale().then((m) => say('msgTs', m, m.startsWith('ready'))).catch((e) => say('msgTs', e.message, false));
+loadState().catch((e) => ['msgPaths', 'msgAllow', 'msgGuard', 'msgTrusted', 'msgRules'].forEach((id) => say(id, e.message, false)));
+showTailscale();
 loadSecurity().catch((e) => say('msgLimits', e.message, false));
 loadProviders().catch((e) => say('msgProviders', e.message, false));
 loadLog().catch((e) => say('msgLogSettings', e.message, false));

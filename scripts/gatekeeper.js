@@ -9,6 +9,7 @@ import { recordCaller, createCallers } from './callers.js';
 import { logSecurity } from './security-log.js';
 import { failures, registrations, clientKey } from './rate-limit.js';
 import { gatePort } from './userdata.js';
+import { getListeningPorts } from './port-mcp.js';
 
 // Only a rejected credential counts: protocol errors and unknown paths happen during normal connects and must never lock the owner out.
 const FAILURE_STATUS = 401;
@@ -161,8 +162,11 @@ export function startGatekeeper(origin = null, onFatal, { registrationsLimiter =
     });
   });
 
-  server.on('error', (e) => {
-    logErr(`[gatekeeper] failed to listen on :${port}: ${e.message}${e.code === 'EADDRINUSE' ? ' — another akimcp instance is probably still running; stop it first' : ''}`);
+  server.on('error', async (e) => {
+    const taken = e.code === 'EADDRINUSE';
+    const [holder] = taken ? await getListeningPorts(port).catch(() => []) : [];
+    const by = holder ? ` by ${holder.command ?? 'a program'} (pid ${holder.pid}; a running akimcp shows as node)` : '';
+    logErr(`[gatekeeper] failed to listen on :${port}: ${taken ? `the port is already used${by}. Stop that program and start akimcp again, or give akimcp another port: akimcp --port <number>` : e.message}`);
     onFatal?.();
   });
   server.listen(port, '127.0.0.1', () => {

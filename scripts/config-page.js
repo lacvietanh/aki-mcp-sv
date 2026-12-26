@@ -4,11 +4,12 @@ import path from 'node:path';
 import { esc } from './html.js';
 import { aioboxInstalled, AIOBOX_PANEL, AIOBOX_CONNECT, AIOBOX_TUNNEL } from './aiobox-guide.js';
 import { IDENTITY, appliedKeys } from './mcp-name.js';
-import { renderIdentityField } from './identity-panel.js';
+import { RESTART, renderIdentityField } from './identity-panel.js';
 import { TEMP_TTL_MS, TEMP_EXTEND_MS } from './oauth.js';
 import { addableRefusedHosts, formatRefusedBanner } from './oauth-callbacks.js';
 import { gatePort } from './userdata.js';
 import { PRESET_NAMES, PRESET_META } from './allowlist.js';
+import { GUARD_RULES } from './command-guard.js';
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const AKI_DIR = path.join(os.homedir(), '.aki');
@@ -20,8 +21,7 @@ const GEMINI_SETTINGS_URL = 'https://gemini.google.com/saved-info';
 const POSTMAN_SETTINGS_URL = 'https://go.postman.co/settings/me/connected-accounts';
 const CONNECTOR_URL = 'https://claude.ai/new?modal=add-custom-connector#settings/customize-connectors';
 const CHATGPT_CONNECTOR_URL = 'https://chatgpt.com/plugins#settings/Connectors?create-connector=true&redirectAfter=%2Fplugins';
-// Strictly no trailing slash: https://gemini.google.com/devmode/ returns HTTP 404.
-const GEMINI_CONNECTOR_URL = 'https://gemini.google.com/devmode';
+const GEMINI_CONNECTOR_URL = 'https://gemini.google.com/customize/connectors';
 const GROK_CONNECTOR_URL = 'https://grok.com/connectors';
 const NOTION_CONNECTIONS_URL = 'https://www.notion.so/my-connections';
 const RULES_REPO_URL = 'https://github.com/lacvietanh/akidevrule';
@@ -181,6 +181,9 @@ export const CODEX_TABLE = `[mcp_servers.${IDENTITY.key}]`;
 // Codex CLI (~/.codex/config.toml): `http_headers` carries a static bearer so the snippet is copy-paste-ready with no env var to export.
 export const codexBlock = (url, token) => `${CODEX_TABLE}\nurl = "${url}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }`;
 
+// A line may break at a hyphen, which would cut a flag such as --force in two.
+const unbrokenFlags = (html) => html.replace(/(?<![\w-])-{1,2}[a-z][\w-]*/gi, '<span class="flag">$&</span>');
+
 export function renderPanel({ origin, ingress = 'funnel', ingressError = null, client, passphrase, token, accessToken, repoRoot, rulesDir, userDir, updateInfo = {}, savedIngress = null, isDev = false }) {
   const url = origin ? `${origin}/mcp` : 'not available yet, see section 0';
   const localUrl = localMcpUrl();
@@ -193,6 +196,7 @@ export function renderPanel({ origin, ingress = 'funnel', ingressError = null, c
   const codexToml = codexBlock(localUrl, accessToken);
   const ecoHalf = Math.ceil(ECOSYSTEM.length / 2);
   const funnelMode = ingress === 'funnel';
+  const funnelPort = (funnelMode && origin && new URL(origin).port) || '443';
   const activeIngressTab = ingressError || ingress === 'cloudflared' || ingress === 'public-origin' ? 'owned' : 'tailscale';
   const ingressLabel = funnelMode ? 'Tailscale Funnel' : ingress === 'cloudflared' ? 'Cloudflare tunnel' : ingress === 'public-origin' ? 'PUBLIC_ORIGIN (your own edge)' : 'Local-only (no public ingress)';
   const mcpUpd = updateInfo.mcp || {};
@@ -217,7 +221,7 @@ export function renderPanel({ origin, ingress = 'funnel', ingressError = null, c
   const ruleBtnLabel = ruleState === 'missing' ? 'Install' : ruleState === 'update' ? 'Update' : 'Install / update';
   // "Own update on top, rule update below" per the request; the rule row carries the re-paste warning because updating the corpus makes every pasted instruction stale.
   const updateBanner = (mcpUpd.updateAvailable || ruleUpd.updateAvailable) ? `<div class="updbar">
-  ${mcpUpd.updateAvailable ? `<div class="updrow"><strong>@akinet/akimcp</strong> <span class="mono">${esc(String(mcpUpd.current))} → ${esc(String(mcpUpd.latest))}</span> <button type="button" class="primary" data-act="pullUpdate">Pull &amp; restart</button><span class="msg" id="msgUpd"></span></div>` : ''}
+  ${mcpUpd.updateAvailable ? `<div class="updrow"><strong>@akinet/akimcp</strong> <span class="mono">${esc(String(mcpUpd.current))} → ${esc(String(mcpUpd.latest))}</span> <button type="button" class="primary" data-act="pullUpdate">Pull update</button><span class="msg" id="msgUpd"></span></div>` : ''}
   ${ruleUpd.updateAvailable ? `<div class="updrow updrule"><strong>akidevrule</strong> <span class="mono">${esc(String(ruleUpd.current))} → ${esc(String(ruleUpd.latest))}</span> <button type="button" class="primary" data-act="updateRules">Install / update</button><span class="msg" id="msgUpdRule"></span></div>` : ''}
 </div>` : '';
   const refusedHosts = addableRefusedHosts();
@@ -253,11 +257,11 @@ ${updateBanner}
 </section>
 
 <section id="s0" class="collapsible-card${origin ? ' is-complete' : ''}"><details class="collapsible"${origin && !ingressError ? '' : ' open'}>
-<summary><span class="collapse-heading">0 · Remote ingress (Web &amp; Mobile AI) — optional</span>${origin ? '<span class="done-tag">ingress active</span>' : ingressError ? '<span class="rulebadge warn">tunnel error · local is live</span>' : '<span class="done-tag" style="color:var(--muted);border-color:var(--line)">optional · local is live</span>'}<span class="collapse-icon" aria-hidden="true"></span></summary>
+<summary><span class="collapse-heading">0 · Remote ingress (Web &amp; Mobile AI) — optional</span>${origin ? '<span class="done-tag">public address set</span>' : ingressError ? '<span class="rulebadge warn">tunnel error · local is live</span>' : '<span class="done-tag" style="color:var(--muted);border-color:var(--line)">optional · local is live</span>'}<span class="collapse-icon" aria-hidden="true"></span></summary>
 <div class="collapse-body">
 ${ingressError ? `<div class="updbar" id="ingressErrorBanner" role="alert"><div class="updrow"><strong>Saved tunnel failed — running Local-only</strong><span>${esc(ingressError.savedOrigin ? `${ingressError.savedOrigin}: ` : '')}${esc(ingressError.message)}</span><button type="button" data-act="clearTunnel">Clear saved tunnel</button></div><p class="helptext" style="margin:6px 0 0">Local AI apps still work on <span class="mono">127.0.0.1:${gatePort()}</span>. Fix or install <span class="mono">cloudflared</span> and restart, or clear the saved tunnel above.</p></div>` : ''}
-<p class="helptext">${origin ? `AkiMCP is live at ${copyEl(origin)} through <strong>${esc(ingressLabel)}</strong>. Expand this card only when you need to change ingress.` : `Local AI apps already work with no setup on <span class="mono">127.0.0.1</span>. Configure ingress here <em>only</em> for web or mobile AIs, then restart AkiMCP.`}</p>
-<p class="helptext">Three ways to expose Web AI: <strong>Tailscale Funnel</strong> (try free now, no domain), <strong>Managed Stable Address</strong> (${esc(AIOBOX_TUNNEL.introShort)}), or <strong>Cloudflare Tunnel</strong> (free DIY with your own domain — steadier and faster than Tailscale).</p>
+<p class="helptext">${origin ? `Public address: ${copyEl(origin)} through <strong>${esc(ingressLabel)}</strong>. Expand this card only when you need to change ingress.` : `Local AI apps already work with no setup on <span class="mono">127.0.0.1</span>. Configure ingress here <em>only</em> for web or mobile AIs.`} A change here takes effect once you ${RESTART}.</p>
+<p class="helptext">Three ways to expose Web AI: <strong>Tailscale Funnel</strong> (try free now, no domain), <strong>${esc(AIOBOX_TUNNEL.name)}</strong> (${esc(AIOBOX_TUNNEL.introShort)}), or <strong>Cloudflare Tunnel</strong> (free DIY with your own domain — steadier and faster than Tailscale).</p>
 
 <nav class="tabs" role="tablist">
   <button type="button" class="tab${activeIngressTab === 'tailscale' ? ' active' : ''}" data-tab="tailscale">Tailscale Funnel · try free</button>
@@ -267,17 +271,17 @@ ${ingressError ? `<div class="updbar" id="ingressErrorBanner" role="alert"><div 
 
 <div class="tabpane${activeIngressTab === 'tailscale' ? ' active' : ''}" id="tab-tailscale">
 <p>Complete these one-time prerequisites in order.</p>
-<p class="helptext">You're viewing this panel, so the first three below are already done; the two Tailscale checks are live.</p>
+<p class="helptext">You're viewing this panel, so the first two below are already done; the two Tailscale checks are live.</p>
 <ol class="steps">
   <li><span class="dot ok"><i class="fa-solid fa-check"></i></span> Install <span class="mono">@akinet/akimcp</span> (or clone repo).</li>
   <li><span class="dot ok"><i class="fa-solid fa-check"></i></span> Started with ${copyEl('akimcp')} (or ${copyEl('npm start')}), running now.</li>
   <li><span class="dot" id="tsInstalled">…</span> <a href="${TAILSCALE_DOWNLOAD_URL}" target="_blank" rel="noopener">Install Tailscale</a> and sign in.</li>
-  <li><span class="dot" id="tsFunnel">…</span> Enable <a href="${TAILSCALE_FUNNEL_URL}" target="_blank" rel="noopener">Funnel</a> for your tailnet, free on every plan. ${copyEl('npm start')} enables it automatically; it only prints a link for you to approve once, when the tailnet hasn't allowed it yet.</li>
+  <li><span class="dot" id="tsFunnel">…</span> Enable <a href="${TAILSCALE_FUNNEL_URL}" target="_blank" rel="noopener">Funnel</a> for your tailnet, free on every plan. AkiMCP turns it on when it starts; the first time, Tailscale gives you a link to approve.</li>
 </ol>
 <div class="acts"><button type="button" data-act="tailscale">Recheck</button><span class="msg" id="msgTs"></span></div>
-<p class="helptext">Connector keeps dropping with <em>"hostname doesn't resolve / isn't reachable"</em>? The Funnel edge desynced, a Tailscale-side issue, not this server. Re-sync in a terminal (needs ${copyEl('sudo')}, so it can't be a button here), then reconnect. Why: <span class="mono">docs/research/claude-ai-oauth-connector.md</span> round 9.</p>
-${field('Re-sync command', `tailscale funnel --https=443 off && tailscale serve reset && tailscale funnel --bg ${gatePort()}`)}
-<p class="helptext">Funnel works with no domain, but a Cloudflare tunnel is steadier and faster: when you have a domain (or someone gave you a tunnel file), switch in the "Owned public origin" tab.</p>
+<p class="helptext">Connector keeps dropping with <em>"hostname doesn't resolve / isn't reachable"</em>? The Funnel edge desynced, a Tailscale-side issue, not this server. Re-sync in a terminal (needs ${copyEl('sudo')}, so it can't be a button here), then reconnect. It first clears every Tailscale Serve and Funnel setting of this computer, those of other programs too. Why: <span class="mono">docs/research/claude-ai-oauth-connector.md</span> round 9.</p>
+${field('Re-sync command', `tailscale funnel --https=${funnelPort} off && tailscale serve reset && tailscale funnel --bg ${funnelPort === '443' ? '' : `--https=${funnelPort} `}${gatePort()}`)}
+<p class="helptext">Funnel works with no domain, but a Cloudflare tunnel is steadier and faster: when you have a domain (or someone gave you a tunnel file), switch in the "Cloudflare Tunnel · own domain" tab.</p>
 </div>
 
 <div class="tabpane${activeIngressTab === 'owned' ? ' active' : ''}" id="tab-owned">
@@ -297,7 +301,7 @@ ${field('Re-sync command', `tailscale funnel --https=443 off && tailscale serve 
   <p class="helptext">Full details: <a href="${MCP_REPO_URL}#exposing-to-the-internet" target="_blank" rel="noopener">README: Exposing to the internet</a>.</p>
 </details>
 <h3 class="subh">Or: any HTTPS edge you already run</h3>
-<p class="helptext">Set <span class="mono">PUBLIC_ORIGIN</span> in <span class="mono">.env</span> (copy from <span class="mono">.env.example</span>), or prefix the start command: ${copyEl('PUBLIC_ORIGIN=https://your-host npm start')}</p>
+<p class="helptext">Put this line in a file named <span class="mono">.env</span> in the folder you start AkiMCP from: ${copyEl('PUBLIC_ORIGIN=https://your-host')}</p>
 </div>
 
 <div class="tabpane${activeIngressTab === 'aiobox' ? ' active' : ''}" id="tab-aiobox">
@@ -316,7 +320,7 @@ ${field('Re-sync command', `tailscale funnel --https=443 off && tailscale serve 
 </section>
 
 <section id="s1"><h2>1 · Connectors: local IDEs + web AIs</h2>
-<p class="helptext">One AkiMCP endpoint, two paths: pick one with the switch below. Each <strong>Local</strong> tab says how that tool connects and carries a ready-to-paste config. <strong>Web AIs</strong> use the MCP URL below and ${origin ? 'are reachable now.' : 'need a public ingress — set it up in <a href="#s0">Section 0</a> first (the MCP URL fills in once ingress is active).'}</p>
+<p class="helptext">One AkiMCP endpoint, two paths: pick one with the switch below. Each <strong>Local</strong> tab says how that tool connects and carries a ready-to-paste config. <strong>Web AIs</strong> use the MCP URL below${origin ? '.' : ' and need a public ingress — set it up in <a href="#s0">Section 0</a> first (the MCP URL fills in once ingress is active).'}</p>
 ${renderIdentityField()}
 ${field('MCP URL', url, true)}
 ${secretField('Passphrase', passphrase)}
@@ -387,17 +391,16 @@ ${secretField('Access token', accessToken)}
 </div>
 
 <div class="tabpane" id="tab-gemini">
-  <p class="lnk"><a href="${esc(GEMINI_CONNECTOR_URL)}" target="_blank" rel="noopener">↗ Open Gemini Developer Mode</a> · <span class="mono">gemini.google.com/devmode</span> (no trailing <span class="mono">/</span>; <span class="mono">/u/&lt;n&gt;/devmode</span> works too)</p>
-  <p class="helptext">Built for Google AI Pro or AI Ultra. A cold load of <span class="mono">/devmode</span> can redirect to <span class="mono">/app</span> even on paid accounts — if that happens, open <strong>Settings → Developer Mode</strong> from the bottom-left Gemini sidebar (Free Google accounts omit Developer Mode in Settings, and direct <span class="mono">/devmode</span> access on Free is unguaranteed/locale-dependent).</p>
+  <p class="lnk"><a href="${esc(GEMINI_CONNECTOR_URL)}" target="_blank" rel="noopener">↗ Open Gemini connectors</a> · <span class="mono">gemini.google.com/customize/connectors</span></p>
+  <p class="helptext">Checked on paid Google accounts, not on free ones. An account that still shows <strong>Settings → Developer Mode</strong> adds the app there (<strong>Choose an app</strong> → <strong>Create new</strong>) and after an upgrade clicks <strong>Tool schemas</strong> → <strong>Sync schema</strong>.</p>
   <ol class="steps">
-    <li>In Developer Mode, click <strong>Choose an app</strong> (or the active app button) → <strong>Create new</strong>.</li>
-    <li>Paste the <strong>MCP URL</strong> above and click <strong>Next</strong>.</li>
-    <li>Tick the risk acknowledgment checkbox, then click <strong>Connect</strong>.</li>
-    <li>On the Google Account Linking notice (<span class="mono">myaccount.google.com</span>), click <strong>Agree and continue</strong>.</li>
-    <li>Enter the <strong>Passphrase</strong> when AkiMCP opens its confirmation page, then click <strong>Approve</strong>.</li>
-    <li>In <strong>Save your custom app</strong>, set the name to <strong>Display name</strong> above (<span class="mono">AkiMCP</span> by default) and click <strong>Connect</strong> (or <strong>Save</strong>).</li>
+    <li>Click <strong>Create custom app</strong>.</li>
+    <li>In <strong>Connect to an MCP server</strong>, paste the <strong>MCP URL</strong> above into <strong>MCP Server URL</strong>, leave Client ID and Client secret empty, and click <strong>Next</strong>.</li>
+    <li>Follow Gemini's prompts. Enter the <strong>Passphrase</strong> when AkiMCP opens its confirmation page, then click <strong>Approve</strong>. If Gemini asks for a name, use <strong>Display name</strong> above (<span class="mono">AkiMCP</span> by default).</li>
+    <li>In a chat, call it with <span class="mono">@</span> and that name.</li>
   </ol>
-  <p class="helptext">Gemini self-registers via DCR (PKCE, no Client ID or Secret to paste) and refreshes on its own after <strong>Roll token</strong>; after <strong>Roll &amp; sign out all clients</strong>, open the <strong>Authentication</strong> tab in <span class="mono">/devmode</span> and click <strong>Disconnect account</strong> / <strong>Use a different account</strong> (or <strong>Reconnect</strong>). AkiMCP marks tools as read-only for Gemini so they run directly without repetitive approval cards (tools can still make changes; server-side allowed folders, shell allowlist and receipt gates still enforce every boundary). After upgrading AkiMCP, open <strong>Tool schemas</strong> → <strong>Sync schema</strong> once in <span class="mono">/devmode</span> to refresh cached tools without losing chat history.</p>
+  <p class="helptext">Gemini self-registers via DCR (PKCE) and refreshes on its own after <strong>Roll token</strong>; after <strong>Roll &amp; sign out all clients</strong>, delete the app on the Connectors page and add it again. Gemini syncs the tool list by itself (the app's page shows <strong>Last synced</strong>).</p>
+  <p class="helptext">AkiMCP marks every tool read-only for Gemini, so Gemini lists them all under <strong>Read only</strong>. In our test, a command and file writes ran with no approval card even with every action set to <strong>Always ask</strong>, so do not rely on that setting: your allowed folders, shell allowlist and rule receipts are what limit it. Gemini may still ask before a very sensitive act such as submitting a web form.</p>
 </div>
 
 <div class="tabpane" id="tab-notion">
@@ -595,8 +598,8 @@ ${field('Install command', RULES_INSTALL_CMD)}
 
 <section id="s6">
 <h2>6 · Allowed shell commands</h2>
-<p class="helptext"><strong>This is a guardrail for weak or overeager models, not a lock against you.</strong> Pick a starting preset — <strong>Safe</strong> (read-only inspection default), <strong>Balanced</strong> (local file ops, <code>git add/commit/fetch</code>, GET-only <code>curl</code>, <code>sed</code> without <code>-i</code>, and script-path-only <code>node</code>/<code>python3</code>/<code>pytest</code>), or <strong>Full</strong> (all normal dev/ops tools and bare interpreters; a malicious model is not contained) — then edit chips and rows freely. Switching presets applies immediately, keeps custom commands you added by hand, and offers one-click Undo. Chips allow any subcommand; click a chip to restrict it to specific subcommands. A restricted <code>git</code> row lets <code>branch</code>, <code>tag</code> and <code>remote</code> run in their read forms only; press <em>any</em> to allow every git command.</p>
-<p class="helptext"><strong>Seatbelt deny layer &amp; limits:</strong> across all presets, a tokenized argv seatbelt still refuses irreversible commands (<code>rm -rf /</code> or <code>~</code>, <code>chmod/chown -R</code> on system dirs, raw disk formatting, <code>shutdown</code>/<code>killall</code>, <code>sudo</code>/<code>su</code>/<code>doas</code>, <code>git push --force</code> / <code>reset --hard</code> / <code>clean -fdx</code> / <code>-c</code>, <code>npm publish</code>, <code>gh release delete</code>), and <code>env VAR=val …</code> always re-checks the real target binary. It is a seatbelt, not a sandbox: it checks tokenized <code>argv</code> only and cannot see inside <code>python3 -c</code>, <code>node -e</code>, <code>osascript</code>, <code>make</code>, or a script the model just wrote — which is why inline code-execution primitives stay absent from Safe and Balanced. Section 5 (folders) bounds the file, search and git tools and where shell commands may run. Details: <code>docs/feat/security.md</code>.</p>
+<p class="helptext"><strong>This is a guardrail for weak or overeager models, not a lock against you.</strong> Pick a starting preset — <strong>Safe</strong> (read-only inspection default), <strong>Balanced</strong> (local file ops, <code>git add/commit/fetch</code>, GET-only <code>curl</code>, <code>sed</code> without <code>-i</code>, and script-path-only <code>node</code>/<code>python3</code>/<code>pytest</code>), or <strong>Full</strong> (all normal dev/ops tools and bare interpreters; a malicious model is not contained) — then edit chips and rows freely. Switching presets applies immediately, keeps custom commands you added by hand, and offers one-click Undo. Chips allow any subcommand; click a chip to restrict it to specific subcommands. A restricted <code>git</code> row lets <code>branch</code> and <code>remote</code> run in their read forms only, and <code>tag</code> also make a new tag where <code>commit</code> is listed; press <em>any</em> to allow every git command.</p>
+<p class="helptext"><strong>Command guard &amp; limits:</strong> on every preset, before a command runs, AkiMCP's built-in command guard reads it, its inline code, and the project scripts it starts. It refuses deletes of drives, your home folder, allowed folders, repositories, or listed folders. In commands and inline code, not in project scripts, it also refuses destructive Git, publish, database, and system commands. On Safe and Balanced, code-loading <code>env</code> variables (such as <code>PATH</code>, <code>GIT_SSH_COMMAND</code>, or <code>NODE_OPTIONS=--import</code>) are also refused. Section 5 (folders) bounds the file, search and git tools and where shell commands may run. Details: <code>docs/feat/security.md</code>.</p>
 <div class="tier-switch preset-switch" id="presetBar" role="group" aria-label="Shell allowlist preset">
 ${PRESET_NAMES.map((p) => `  <button type="button" class="tier-btn${p === 'safe' ? ' active' : ''}" data-preset="${esc(p)}" data-label="${esc(PRESET_META[p].label)}" aria-pressed="${p === 'safe' ? 'true' : 'false'}"><span class="tier-title">${esc(PRESET_META[p].label)}</span><span class="tier-sub">${esc(PRESET_META[p].caption)}</span></button>`).join('\n')}
 </div>
@@ -608,6 +611,21 @@ ${PRESET_NAMES.map((p) => `  <button type="button" class="tier-btn${p === 'safe'
   <button type="button" data-act="addCmd">+ Add</button>
   <button type="button" class="primary" data-act="saveAllowlist">Save allowlist</button>
   <span class="msg" id="msgAllow"></span>
+</div>
+
+<h3 class="subh">Command guard</h3>
+<p class="helptext">A command from the AI that breaks one of these rules is refused. Untick a rule to turn it off.</p>
+<p class="guard-off" id="guardLegacyOff" hidden>All rules are off because of an older setting. Tick the ones you want back, then press Save; saving as is keeps them off.</p>
+<div class="guard-rules" id="guardRules">
+${GUARD_RULES.map((r) => `  <label class="guard-rule"><input type="checkbox" data-guard-rule="${esc(r.id)}" checked><span><strong>${esc(r.title)}</strong><small>${unbrokenFlags(esc(r.protects))}</small></span></label>`).join('\n')}
+</div>
+<h4 class="subh-sm">Protected folders</h4>
+<p class="guard-off" id="guardProtectOff" hidden>With the “Protected folders” rule off, this list is not used: commands can delete these folders, your home folder and repositories.</p>
+<div class="flist" id="guardProtect"></div>
+<div class="acts">
+  <button type="button" data-act="addGuardProtect">+ Add folder…</button>
+  <button type="button" class="primary" data-act="saveGuard">Save command guard</button>
+  <span class="msg" id="msgGuard"></span>
 </div>
 
 <h3 class="subh">Trusted script directories</h3>

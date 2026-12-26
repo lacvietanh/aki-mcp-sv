@@ -8,15 +8,16 @@ import path from 'node:path';
 import { renderPanel, localMcpUrl, httpBearerEntry, stdioEntry, claudeCodeLines, CODEX_TABLE, codexBlock } from './config-page.js';
 import { runTempTokenOp } from './temp-token-proxy.js';
 import { IDENTITY, IDENTITY_PROBLEM, quoteValue, appliedKeys } from './mcp-name.js';
-import { previewReply, saveIdentity, resetIdentity } from './identity-panel.js';
+import { RESTART, previewReply, saveIdentity, resetIdentity } from './identity-panel.js';
 import { getOrIssueAccessToken, rotateAccessToken, rotatePassphrase, loadOrCreatePassphrase, listClients, removeClient } from './oauth.js';
 import { readUserCallbacks, addUserCallback, removeUserCallback, listRefused } from './oauth-callbacks.js';
 import { logSecurity, readSecurityLog } from './security-log.js';
 import { LOG_DEFAULTS, loadLogSettings, normalizeLogSettings } from './tool-call-log.js';
 import { listCallers } from './callers.js';
 import { loadAllowlistState, loadAllowlistDirs, readSettings, writeSettings, PRESETS, PRESET_NAMES, PRESET_META, isFlagRule, normalizeFlagRule, resolvePresetName, toStored } from './allowlist.js';
+import { GUARD_RULES, loadGuardSettings, saveGuardSettings } from './command-guard.js';
 import { getRoots, containedIn } from './roots.js';
-import { funnelStatus } from './tailscale.js';
+import { funnelStatus, funnelNextStep } from './tailscale.js';
 import { SETTINGS_PATH, USER_DIR, INGRESS_CONFIG_PATH, CLOUDFLARED_CRED_PATH, readIngressConfig, gatePort } from './userdata.js';
 import { getActivePanelPort, setActivePanelPort } from './instance-lock.js';
 
@@ -375,8 +376,9 @@ function validateIngressOrigin(origin) {
 
 // Browser file inputs cannot hand back an OS path, so the content is persisted here and referenced by path instead.
 function saveCloudflaredIngress(credContent, origin) {
-  writeFileSync(CLOUDFLARED_CRED_PATH, validateCloudflaredCred(credContent), { mode: 0o600 });
+  const cred = validateCloudflaredCred(credContent);
   const saved = { mode: 'cloudflared', credPath: CLOUDFLARED_CRED_PATH, origin: validateIngressOrigin(origin) };
+  writeFileSync(CLOUDFLARED_CRED_PATH, cred, { mode: 0o600 });
   // Only the saved pick: Funnel never lands here, so AIObox takes the running origin from instance.json (docs/plan/done/IMPORTANT-akimcp-aiobox-contract.md).
   writeFileSync(INGRESS_CONFIG_PATH, `${JSON.stringify(saved, null, 2)}\n`);
   return saved;
@@ -452,7 +454,7 @@ async function pullUpdate() {
     throw new Error('working tree has uncommitted changes — commit or stash them first, then pull');
   }
   await run('git', ['-C', REPO_ROOT, 'pull', '--ff-only']);
-  return 'pulled latest — restart akimcp to load the new code';
+  return `pulled the latest code. To load it, ${RESTART}`;
 }
 
 // A rule install updates the on-disk corpus but not the boot-time updateInfo; recompute current from disk, else a reload shows a stale "update available" banner.
@@ -465,6 +467,16 @@ function refreshLocalVersions(updateInfo) {
   writeStatusFile(updateInfo);
 }
 
+function buildGuardState() {
+  const state = loadGuardSettings();
+  return {
+    rules: GUARD_RULES,
+    off: state.off,
+    protect: state.protect.map((p) => ({ path: p, exists: existsSync(p) })),
+    legacyOff: state.legacyOff,
+  };
+}
+
 export const ROUTES = {
   'GET /api/state': async (body, ctx) => {
     const allowState = loadAllowlistState();
@@ -475,11 +487,21 @@ export const ROUTES = {
       allowlistEdited: allowState.edited,
       allowlist: allowState.effective,
       trustedDirs: loadAllowlistDirs(),
+      guard: buildGuardState(),
       ingressConfig: readIngressConfig(),
       ingressError: ctx?.getIngressState?.()?.ingressError ?? null,
     };
   },
-  'GET /api/tailscale': async () => funnelStatus(gatePort()),
+  // Every step ends in a restart, so it is given only where the next start would take Funnel: start.js › ingressMode.
+  'GET /api/tailscale': async (_body, ctx) => {
+    const status = await funnelStatus(gatePort());
+    const next = funnelNextStep(status, gatePort());
+    const inUse = ctx.getIngressState().ingress === 'funnel';
+    if (inUse && !next) return { ...status, needsAction: false, message: `ready: ${status.host}` };
+    if (ctx.isDev) return { ...status, needsAction: false, message: 'not in use: dev mode leaves Tailscale Funnel to the main AkiMCP' };
+    if (ctx.explicitIngress || readIngressConfig()) return { ...status, needsAction: false, message: 'not in use: AkiMCP is set to another public address, which comes first' };
+    return { ...status, needsAction: true, message: next ? `${next}. Then ${RESTART}` : `Funnel is on for ${status.host}. To use it, ${RESTART}` };
+  },
   // Same function aki__postman_status calls (scripts/postman/postman-mcp.js) — one status shape, two readers.
   'GET /api/postman-status': async () => getDaemonStatus(),
   // Spawn-or-recognize lives in launchPostmanDaemon (scripts/postman/postman-mcp.js), so N clicks behave like one.
@@ -516,6 +538,11 @@ export const ROUTES = {
   'POST /api/trusted-dirs': async (body) => {
     setTrustedDirs(validateTrustedDirs(body.dirs));
     return { ok: true, message: `saved trusted directories to ${SETTINGS_PATH}` };
+  },
+  // No hub restart: command-guard reads shell.guard fresh per command (checkPermission → checkCommand).
+  'POST /api/command-guard': async (body) => {
+    saveGuardSettings(body);
+    return { ok: true, guard: buildGuardState(), message: 'saved — applies from the next command' };
   },
   // Same registry the tools server mounts from (provider-registry.js), in this process: a switch enables/disables the tools on the live shared server, and clients see it on their next tools/list.
   'GET /api/providers': async () => listProviders(),
@@ -608,7 +635,7 @@ export const ROUTES = {
 
 const NO_STORE_ROUTES = new Set(['GET /api/access-token', 'POST /api/temp-token', 'POST /api/temp-token/reveal']);
 
-export function startPanel({ port, token, origin, ingress, client, passphrase, updateInfo, isDev = false, onFatal, getIngressState, onSaveIngress, onClearIngress }) {
+export function startPanel({ port, token, origin, ingress, client, passphrase, updateInfo, isDev = false, explicitIngress = false, onFatal, getIngressState, onSaveIngress, onClearIngress }) {
   const currentIngress = () => (getIngressState ? getIngressState() : { origin, ingress, ingressError: null });
   const server = http.createServer(async (req, res) => {
     const [urlPath, query] = (req.url || '').split('?');
@@ -633,7 +660,7 @@ export function startPanel({ port, token, origin, ingress, client, passphrase, u
     const headers = NO_STORE_ROUTES.has(route) ? { 'Cache-Control': 'no-store' } : undefined;
     try {
       const live = currentIngress();
-      json(res, 200, await handler(JSON.parse((await readBody(req)) || '{}'), { updateInfo, origin: live.origin, getIngressState: currentIngress, onSaveIngress, onClearIngress }), headers);
+      json(res, 200, await handler(JSON.parse((await readBody(req)) || '{}'), { updateInfo, isDev, explicitIngress, origin: live.origin, getIngressState: currentIngress, onSaveIngress, onClearIngress }), headers);
     } catch (e) {
       json(res, 400, { error: e.message }, headers);
     }

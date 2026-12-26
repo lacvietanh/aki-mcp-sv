@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { USER_DIR } from './userdata.js';
+import { pidAlive } from './pid-alive.js';
 
 const LOCK_PATH = path.join(USER_DIR, 'instance.json');
 
@@ -23,12 +24,20 @@ export function readLock() {
   }
 }
 
-export function isPidAlive(pid) {
+// The file only says where to look: it outlives a crash or a power cut, and its pid may be another program by then. An instance runs when its panel takes the token it wrote and refuses another; a stranger on that port may answer every address.
+export async function runningInstance(timeoutMs = 5000) {
+  const lock = readLock();
+  if (!lock?.panelPort || !lock.token) return null;
+  const url = `http://127.0.0.1:${lock.panelPort}/?t=${lock.token}`;
+  const opens = async (address) => {
+    const res = await fetch(address, { signal: AbortSignal.timeout(timeoutMs) });
+    await res.body?.cancel();
+    return res.ok;
+  };
   try {
-    process.kill(pid, 0);
-    return true;
+    return (await opens(url)) && !(await opens(`${url}-not`)) ? { ...lock, url } : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -37,7 +46,9 @@ export function writeLock({ pid, panelPort, gatePort, token, version, origin = n
   writeFileSync(LOCK_PATH, JSON.stringify({ pid, panelPort, gatePort, token, version, origin, ingress, startedAt }), { mode: 0o600 });
 }
 
+// Of two launches at once, the one that loses the port must not erase the record of the one that won.
 export function clearLock() {
+  if (readLock()?.pid !== process.pid) return;
   try { unlinkSync(LOCK_PATH); } catch {}
 }
 
@@ -45,7 +56,7 @@ export function clearLock() {
 export async function killAndWait(pid, graceMs = 3000) {
   try { process.kill(pid, 'SIGTERM'); } catch { return; }
   const start = Date.now();
-  while (isPidAlive(pid)) {
+  while (pidAlive(pid)) {
     if (Date.now() - start > graceMs) {
       try { process.kill(pid, 'SIGKILL'); } catch {}
       break;

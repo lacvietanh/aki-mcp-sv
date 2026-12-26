@@ -1,5 +1,5 @@
 // What a server started under an identity serves: tool names, texts that name a tool, the rule gate, per-spawn stdio (docs/plan/done/v4-custom-name.md § P3).
-import './setup.js';
+import { home } from './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -44,7 +44,7 @@ for (const call of JSON.parse(process.env.PROBE_CALLS)) {
 }
 let stdioNames = null;
 if (process.env.PROBE_REWRITE) {
-  fs.writeFileSync(process.env.AKI_MCP_DATA_DIR + '/setting.json', process.env.PROBE_REWRITE);
+  fs.writeFileSync(process.env.PROBE_REWRITE_FILE, process.env.PROBE_REWRITE);
   const messages = [{ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'probe', version: '1' } } }, { method: 'notifications/initialized' }, { id: 2, method: 'tools/list', params: {} }];
   const child = spawnSync(process.execPath, [${JSON.stringify(path.join(repo, 'scripts', 'stdio.js'))}], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30000, input: messages.map((m) => JSON.stringify({ jsonrpc: '2.0', ...m })).join('\\n') + '\\n' });
   stdioNames = child.stdout.split('\\n').filter(Boolean).map((line) => JSON.parse(line)).find((m) => m.id === 2).result.tools.map((t) => t.name);
@@ -53,7 +53,7 @@ const liveNames = (await client.listTools()).tools.map((t) => t.name);
 const providers = listProviders().map(({ id, available, enabled, tools: own }) => ({ id, available, enabled, tools: own }));
 process.stdout.write('PROBE ' + JSON.stringify({ serverInfo: client.getServerVersion(), capabilities: client.getServerCapabilities(), instructions: client.getInstructions(), tools, providers, problem: IDENTITY_PROBLEM, results, stdioNames, liveNames }) + '\\n', () => process.exit(0));`;
 
-fs.mkdirSync(path.join(os.homedir(), '.aki', 'aiobox'), { recursive: true });
+fs.mkdirSync(path.join(home, '.aki', 'aiobox'), { recursive: true });
 
 // Every probe is a fresh process, because the identity is read once at import.
 function probe({ setting = {}, calls = () => [], env = {}, rewrite } = {}) {
@@ -66,7 +66,7 @@ function probe({ setting = {}, calls = () => [], env = {}, rewrite } = {}) {
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', PROBE], {
     cwd: repo,
     encoding: 'utf8',
-    env: { ...process.env, AKI_MCP_DATA_DIR: dirs.data, PROBE_CALLS: JSON.stringify(calls(dirs)), ...(rewrite ? { PROBE_REWRITE: JSON.stringify(rewrite) } : {}), ...env },
+    env: { ...process.env, AKI_MCP_DATA_DIR: dirs.data, PROBE_CALLS: JSON.stringify(calls(dirs)), ...(rewrite ? { PROBE_REWRITE: JSON.stringify(rewrite), PROBE_REWRITE_FILE: path.join(dirs.data, 'setting.json') } : {}), ...env },
   });
   const line = run.stdout.split('\n').find((text) => text.startsWith('PROBE '));
   assert.ok(line, `probe printed no result (exit ${run.status}): ${run.stderr}`);

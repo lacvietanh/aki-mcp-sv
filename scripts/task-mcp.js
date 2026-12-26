@@ -4,15 +4,18 @@
 // tracks PID/liveness with process-group teardown, and tails logs on demand.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { USER_DIR } from './userdata.js';
 import { resolveUnderRoot, refuseCredentialArgs, redactText } from './roots.js';
 import { Shell } from './shell-mcp.js';
+import { runRulesFor } from './project-rules.js';
 import { ok, fail } from './mcp-tool.js';
 import { pidAlive } from './pid-alive.js';
 import { served } from './mcp-name.js';
 import { launchOf } from './find-on-path.js';
+import { acceptChatFile } from './session-file.js';
 
 const TASKS_FILE = path.join(USER_DIR, 'tasks.json');
 const TASK_LOGS_DIR = path.join(USER_DIR, 'task-logs');
@@ -32,13 +35,13 @@ function loadTasks() {
 
 const MAX_FINISHED_TASKS = 100;
 
-// Trims finished records, oldest first; a live task stays, or list and stop could no longer reach it (docs/plan/done/task-lifecycle-dec12.md T1).
+// Trims finished records, oldest first; a live task, or one whose children still live, stays, or stop could no longer reach it (docs/plan/done/task-lifecycle-dec12.md T1).
 export function pruneTasks(tasks) {
   const entries = Object.entries(tasks);
   if (entries.length <= MAX_FINISHED_TASKS) return tasks;
   const live = [];
   const finished = [];
-  for (const entry of entries) (entry[1]?.status === 'running' && pidAlive(entry[1].pid) ? live : finished).push(entry);
+  for (const entry of entries) (taskAlive(entry[1]) ? live : finished).push(entry);
   if (finished.length <= MAX_FINISHED_TASKS) return tasks;
   finished.sort((a, b) => new Date(b[1].startTime || 0) - new Date(a[1].startTime || 0));
   return Object.fromEntries([...live, ...finished.slice(0, MAX_FINISHED_TASKS)]);
@@ -103,9 +106,13 @@ const GROUP_ALIVE = {
 };
 const groupAlive = (pid) => (GROUP_ALIVE[process.platform] || GROUP_ALIVE.posix)(pid);
 
-// A start time that differs from the recorded one means the pid now names another process.
+const NOT_READABLE = 'none'; // what stands for the start time of another user's process, which Windows does not show
+// null when the system gave no answer.
 const PROCESS_START = {
-  win32: () => null,
+  win32: (pid) => {
+    const ps = spawnSync('powershell', ['-NoProfile', '-Command', `$start = (Get-Process -Id ${pid}).StartTime; if ($start) { $start.ToUniversalTime().ToString('o') } else { '${NOT_READABLE}' }`], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    return ps.stdout?.trim() || null;
+  },
   posix: (pid) => {
     const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
     return (ps.status === 0 && ps.stdout.trim()) || null;
@@ -113,12 +120,104 @@ const PROCESS_START = {
 };
 const processStart = (pid) => (PROCESS_START[process.platform] || PROCESS_START.posix)(pid);
 
-// A dead leader with a live group leaves only its own children behind; a live leader counts only while running and still the process that was started.
-function taskAlive(task) {
-  if (!pidAlive(task.pid)) return groupAlive(task.pid);
-  if (task.status !== 'running') return false;
-  const started = task.pidStart && processStart(task.pid);
-  return !started || started === task.pidStart;
+// PowerShell is slow to start, so a launch on Windows does not wait for it, and the time AkiMCP noted stands in.
+const START_RECORD = {
+  win32: { atLaunch: () => null, of: (task) => task.pidStart ?? task.startTime },
+  posix: { atLaunch: processStart, of: (task) => task.pidStart },
+};
+const startRecord = () => START_RECORD[process.platform] || START_RECORD.posix;
+
+// Linux works that clock time out from the uptime, so setting the clock moves it; the boot and the tick a process started at stay.
+const BOOT_TICK = {
+  linux: (pid) => {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return { bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').slice(0, 8), pidTicks: Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]) };
+  },
+};
+function bootTick(pid) {
+  try {
+    return BOOT_TICK[process.platform]?.(pid) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const CLOCK_SLACK_MS = 60_000;
+const startedHere = new Map(); // taskId -> pid of the tasks this very process started: since the last boot, whatever a corrected clock says
+function startedSinceBoot(task) {
+  if (startedHere.get(task.taskId) === task.pid) return true;
+  if (task.bootId) return task.bootId === bootTick(process.pid).bootId;
+  return Date.parse(task.startTime) + CLOCK_SLACK_MS > Date.now() - os.uptime() * 1000;
+}
+
+// Where the system tells no start time, only a restart of the computer since then shows that the id names another program.
+function isOwnProcess(task) {
+  if (task.bootId) {
+    const { pidTicks = task.pidTicks } = bootTick(task.pid); // a system may hide the process of another user, such as one under sudo
+    return startedSinceBoot(task) && pidTicks === task.pidTicks;
+  }
+  if (!task.pidStart && startedHere.get(task.taskId) === task.pid) return true;
+  const recorded = startRecord().of(task);
+  const started = recorded ? processStart(task.pid) : null;
+  return started === NOT_READABLE ? false : started ? Math.abs(Date.parse(started) - Date.parse(recorded)) < CLOCK_SLACK_MS : startedSinceBoot(task);
+}
+
+// Alive: the process the task started, or, once that ended, processes it left behind, also when AkiMCP was not there to see it end or is a version that did not note them.
+const taskAlive = (task) => Boolean(task) && !task.allExited && (pidAlive(task.pid)
+  ? task.status === 'running' && isOwnProcess(task)
+  : startedSinceBoot(task) && groupAlive(task.pid));
+
+// For a task that is not alive; true when the record changed. `allExited` only once nothing holds the id: from then on it can name nothing but another program.
+function recordEnd(task) {
+  const { status, allExited } = task;
+  if (status === 'running') task.status = 'exited';
+  if (!pidAlive(task.pid) && !groupAlive(task.pid)) task.allExited = true;
+  return task.status !== status || task.allExited !== allExited;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+const MAX_NAMED_TASKS = 3;
+const MAX_NAMED_COMMAND_CHARS = 120;
+
+// Due at 1 day, then each time the age has doubled since the last reminder (2, 4, 8 days): three times in a forgotten task's first week, ever more rarely for one the owner keeps.
+function reminderDueAt(task) {
+  const started = Date.parse(task.startTime);
+  const remindedAge = task.remindedAt ? Date.parse(task.remindedAt) - started : 0;
+  return started + Math.max(DAY_MS, 2 * remindedAge);
+}
+
+function describeRunning(task, chat, now) {
+  const days = Math.floor((now - Date.parse(task.startTime)) / DAY_MS);
+  const starter = task.ss ? ` by ${task.ss === chat ? 'this chat' : `the chat of ss ${task.ss}`}` : '';
+  const command = [...redactText(task.command).replace(/\s+/g, ' ')];
+  const shown = command.length > MAX_NAMED_COMMAND_CHARS ? `${command.slice(0, MAX_NAMED_COMMAND_CHARS).join('')}…` : command.join('');
+  const orphaned = pidAlive(task.pid) ? '' : ', its main process ended but processes it started still run';
+  return `${task.taskId} (\`${shown}\` in ${task.cwd}, started ${days} ${days === 1 ? 'day' : 'days'} ago${starter}${orphaned})`;
+}
+
+// Until this moment no task can be due: every known one was read, and one started since is due a day after its start at the earliest.
+let nextReminderCheck = 0;
+
+// The line an acting call ends with when tasks reach a reminder, else null (docs/feat/tools.md § Background tasks left running). That call already ran, so a failure here stays silent.
+export function taskReminder(ss, now = Date.now()) {
+  if (now < nextReminderCheck) return null;
+  nextReminderCheck = now + DAY_MS;
+  try {
+    const tasks = loadTasks();
+    // AkiMCP started by task_start is a task itself.
+    const open = Object.values(tasks).filter((task) => !task.allExited && task.pid !== process.pid);
+    const due = open.filter((task) => reminderDueAt(task) <= now && taskAlive(task));
+    for (const task of due) task.remindedAt = new Date(now).toISOString();
+    for (const task of open) if (reminderDueAt(task) > now) nextReminderCheck = Math.min(nextReminderCheck, reminderDueAt(task));
+    if (!due.length) return null;
+    saveTasks(tasks);
+    const chat = acceptChatFile(ss);
+    const named = due.slice(0, MAX_NAMED_TASKS).map((task) => describeRunning(task, chat, now));
+    if (due.length > named.length) named.push(`${due.length - named.length} more in ${served('task_manage')} action=list`);
+    return `still running in the background: ${named.join('; ')}. Possibly still in use; the owner does not see this line, and a task this chat did not start is the owner's to end (${served('task_manage')} action=stop taskId=<id>).`;
+  } catch {
+    return null;
+  }
 }
 
 const STOP_GRACE_MS = 2000;
@@ -163,6 +262,9 @@ export function readLogTail(logPath, maxBytes = 10240, maxLines = null) {
   }
 
   let text = buffer.toString('utf8');
+  // A window that starts inside the file starts inside a line, where half a secret no longer has the shape redactText knows.
+  const nextLine = text.indexOf('\n') + 1;
+  if (size > readLen && nextLine < text.length) text = text.slice(nextLine);
   if (maxLines && maxLines > 0) {
     const hasTrailingNewline = text.endsWith('\n');
     const content = hasTrailingNewline ? text.slice(0, -1) : text;
@@ -272,8 +374,8 @@ export async function startBackgroundProcess({
   }
 
   const tasks = loadTasks();
-  if (tasks[taskId] && pidAlive(tasks[taskId].pid) && tasks[taskId].status === 'running') {
-    throw new Error(`Task "${taskId}" is already running (PID ${tasks[taskId].pid})`);
+  if (taskAlive(tasks[taskId])) {
+    throw new Error(`Task "${taskId}" is already running (PID ${tasks[taskId].pid}${pidAlive(tasks[taskId].pid) ? '' : ', which ended but left processes running'}). Stop it first or use another taskId`);
   }
 
   if (kind && typeof maxConcurrentKind === 'number' && maxConcurrentKind > 0) {
@@ -281,11 +383,11 @@ export async function startBackgroundProcess({
     const active = [];
     for (const t of Object.values(tasks)) {
       if (t.kind !== kind || t.status !== 'running') continue;
-      if (pidAlive(t.pid)) {
-        active.push(t.taskId);
-      } else {
-        t.status = 'exited';
+      if (!taskAlive(t)) {
+        recordEnd(t);
         prunedStale = true;
+      } else if (pidAlive(t.pid)) {
+        active.push(t.taskId);
       }
     }
     if (prunedStale) saveTasks(tasks);
@@ -331,12 +433,14 @@ export async function startBackgroundProcess({
   }
 
   child.unref();
+  startedHere.set(taskId, pid);
 
-  const pidStart = processStart(pid);
+  const pidStart = startRecord().atLaunch(pid);
   const record = {
     taskId,
     pid,
     ...(pidStart ? { pidStart } : {}),
+    ...bootTick(pid),
     command,
     bin,
     ...(storeArgs ? { args } : {}),
@@ -370,6 +474,7 @@ export async function startBackgroundProcess({
       // A stop may have saved `stopped` before this exit was reaped; the exit is still recorded.
       if (current && (current.status === 'running' || current.status === 'stopped')) {
         if (current.status === 'running') current.status = code === 0 ? 'completed' : 'exited';
+        if (!groupAlive(pid)) current.allExited = true;
         current.exitCode = code;
         current.exitSignal = signal;
         if (current.kind === 'agy' && !current.agySummaryExtracted) {
@@ -391,7 +496,7 @@ export async function startBackgroundProcess({
   };
 }
 
-export async function taskStart({ command, cwd, taskId: requestedId }) {
+export async function taskStart({ command, cwd, taskId: requestedId, ss }) {
   if (!command || typeof command !== 'string' || !command.trim()) {
     throw new Error('command is required');
   }
@@ -402,7 +507,8 @@ export async function taskStart({ command, cwd, taskId: requestedId }) {
   shell.checkPermission(bin, args, dir);
   refuseCredentialArgs(args, dir);
 
-  return startBackgroundProcess({ bin, args, cwd: dir, command, taskId: requestedId });
+  const chat = acceptChatFile(ss);
+  return startBackgroundProcess({ bin, args, cwd: dir, command, taskId: requestedId, meta: chat ? { ss: chat } : {} });
 }
 
 export async function taskManage({ action, taskId, maxBytes = 10240, lines = null }) {
@@ -412,12 +518,9 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
     let changed = false;
     const now = Date.now();
     const list = Object.values(tasks).map((t) => {
-      const alive = t.status === 'running' && pidAlive(t.pid);
+      const alive = taskAlive(t);
       const started = Date.parse(t.startTime);
-      if (!alive && t.status === 'running') {
-        t.status = 'exited';
-        changed = true;
-      }
+      if (!alive && recordEnd(t)) changed = true;
       return {
         taskId: t.taskId,
         pid: t.pid,
@@ -427,7 +530,7 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
         startTime: t.startTime,
         status: t.status,
         alive,
-        // How long a live task has run, so a forgotten server stands out; no TTL: ending one is the owner's call.
+        // How long a live task has run, so a forgotten server stands out; no TTL: ending one is the owner's call (taskReminder tells).
         ...(alive && Number.isFinite(started) ? { ageSeconds: Math.max(0, Math.floor((now - started) / 1000)) } : {}),
       };
     }).sort((a, b) => new Date(b.startTime || 0) - new Date(a.startTime || 0));
@@ -446,12 +549,8 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
   }
 
   if (action === 'status') {
-    const alive = task.status === 'running' && pidAlive(task.pid);
-    let dirty = false;
-    if (!alive && task.status === 'running') {
-      task.status = 'exited';
-      dirty = true;
-    }
+    const alive = taskAlive(task);
+    let dirty = !alive && recordEnd(task);
     if (task.kind === 'agy' && !alive && !task.agySummaryExtracted) {
       applyAgySummary(task);
       dirty = true;
@@ -513,7 +612,7 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
   }
 
   if (action === 'delete') {
-    const alive = task.status === 'running' && pidAlive(task.pid);
+    const alive = taskAlive(task);
     if (alive) {
       throw new Error(`Task "${taskId}" is running. Stop it before deleting.`);
     }
@@ -535,6 +634,16 @@ export async function taskManage({ action, taskId, maxBytes = 10240, lines = nul
 export const provider = { id: 'task', title: 'Background tasks', register };
 
 export function register(server) {
+  const startTask = async ({ command, cwd, taskId, ss }) => {
+    try {
+      const result = await taskStart({ command, cwd, taskId, ss });
+      return ok(JSON.stringify(result, null, 2));
+    } catch (e) {
+      return fail(e);
+    }
+  };
+  startTask.takesSs = true; // the gate (scripts/rule-gate.js) hands the chat's ss to this handler only, so the record names the chat that started the task
+
   server.registerTool(
     'task_start',
     {
@@ -546,15 +655,9 @@ export function register(server) {
         cwd: z.string().optional().describe('Working directory under allowed roots'),
         taskId: z.string().optional().describe('Optional unique identifier for the task (letters, numbers, _, -)'),
       },
+      extraRuleFiles: runRulesFor,
     },
-    async ({ command, cwd, taskId }) => {
-      try {
-        const result = await taskStart({ command, cwd, taskId });
-        return ok(JSON.stringify(result, null, 2));
-      } catch (e) {
-        return fail(e);
-      }
-    },
+    startTask,
   );
 
   server.registerTool(

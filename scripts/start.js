@@ -5,6 +5,15 @@ import './cli-flags.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { VERSION } from './version.js';
 
+async function openPanel(url) {
+  try {
+    await openBrowser(url);
+  } catch (e) {
+    const { port } = new URL(url);
+    console.error(`[start] could not open the panel in a browser: ${e.message}. Open it yourself: ${url}. If AkiMCP runs on a remote computer, first run this on your own computer: ssh -L ${port}:127.0.0.1:${port} <user>@<remote computer>`);
+  }
+}
+
 const argOf = (flag) => { const i = process.argv.indexOf(flag); return i !== -1 ? process.argv[i + 1] : null; };
 
 // process.loadEnvFile throws ENOENT when the file is missing — swallow it so a .env is optional.
@@ -16,7 +25,7 @@ if (process.argv.includes('--no-browser')) {
 }
 
 import { spawn } from 'node:child_process';
-import { funnelStatus, enableFunnel, bringUp } from './tailscale.js';
+import { funnelStatus, funnelNextStep, enableFunnel, bringUp } from './tailscale.js';
 import { randomBytes } from 'node:crypto';
 import { openBrowser } from './open-browser.js';
 import { loadOrCreateClient, loadOrCreatePassphrase } from './oauth.js';
@@ -28,7 +37,7 @@ import { announceIdentity } from './mcp-name.js';
 import { checkForUpdate, writeStatusFile, cmpSemver } from './update-check.js';
 import { USER_DIR, IS_DEV, readIngressConfig, gatePort as envGatePort } from './userdata.js';
 import { killPostmanDaemon } from './postman/postman-mcp.js';
-import { readLock, isPidAlive, writeLock, clearLock, killAndWait } from './instance-lock.js';
+import { runningInstance, writeLock, clearLock, killAndWait } from './instance-lock.js';
 
 const isDev = IS_DEV;
 const version = VERSION;
@@ -36,25 +45,23 @@ const customGatePort = argOf('--port');
 const customPanelPort = argOf('--panel-port');
 
 // Never fight a running instance for its ports (that produced the token-403 bug): reuse it if same version or newer, replace it if older.
-const existingLock = readLock();
-if (existingLock && existingLock.pid !== process.pid && isPidAlive(existingLock.pid)) {
-  const runningIsOlder = !existingLock.version || cmpSemver(existingLock.version, version) < 0;
+const running = await runningInstance();
+if (running) {
+  const runningIsOlder = !running.version || cmpSemver(running.version, version) < 0;
   if (!runningIsOlder) {
-    const url = `http://127.0.0.1:${existingLock.panelPort}/?t=${existingLock.token}`;
-    const since = existingLock.startedAt ? ` since ${new Date(existingLock.startedAt).toLocaleString()}` : '';
-    console.log(existingLock.version === version
-      ? `[start] akimcp v${version} is already running${since} (pid ${existingLock.pid}) — opening its panel. This copy did not start: code changed after that time is not loaded. To load it, stop the running one (Ctrl+C in its terminal, or quit the app that started it), then start again`
-      : `[start] a newer akimcp v${existingLock.version} is already running${since} (pid ${existingLock.pid}) — opening its panel; to run v${version}, stop that one first`);
+    const since = running.startedAt ? ` since ${new Date(running.startedAt).toLocaleString()}` : '';
+    console.log(running.version === version
+      ? `[start] akimcp v${version} is already running${since} (pid ${running.pid}) — opening its panel. This copy did not start: code changed after that time is not loaded. To load it, stop the running one (Ctrl+C in its terminal, or quit the app that started it), then start again`
+      : `[start] a newer akimcp v${running.version} is already running${since} (pid ${running.pid}) — opening its panel; to run v${version}, stop that one first`);
     if (process.argv.includes('--no-browser')) {
-      console.log(`[start] panel: ${url}`);
+      console.log(`[start] panel: ${running.url}`);
     } else {
-      try { await openBrowser(url); } catch (e) { console.error(`[start] could not open the browser (open manually: ${url}): ${e.message}`); }
+      await openPanel(running.url);
     }
     process.exit(0);
   } else {
-    console.log(`[start] stopping older akimcp v${existingLock.version} (pid ${existingLock.pid}) to start v${version}`);
-    await killAndWait(existingLock.pid);
-    clearLock();
+    console.log(`[start] stopping older akimcp v${running.version} (pid ${running.pid}) to start v${version}`);
+    await killAndWait(running.pid);
   }
 }
 
@@ -106,23 +113,25 @@ if (tunnelCred) {
 } else {
   ingressMode = 'funnel';
   let tailscale = await funnelStatus(gatePort);
-  if (!tailscale.installed) {
-    console.warn('[start] `tailscale` CLI not found — configure ingress in the web panel below');
-  } else if (isDev) {
+  if (isDev) {
     if (!tailscale.funnel) console.warn('[start] dev mode leaves Tailscale Funnel to the main instance (it serves another port or none); for a public dev URL use --tunnel <cred.json> --origin <url> or PUBLIC_ORIGIN');
   } else {
-    if (!tailscale.running) {
+    if (tailscale.installed && !tailscale.running) {
       const { ok, out } = await bringUp();
       console[ok ? 'log' : 'error'](`[start] tailscale was stopped, starting it: ${ok ? 'done' : out.trim()}`);
       tailscale = await funnelStatus(gatePort);
     }
     if (tailscale.running && !tailscale.funnel) {
-      const { ok, out } = await enableFunnel(gatePort);
-      console[ok ? 'log' : 'error'](`[start] enabling funnel ${gatePort}: ${ok ? 'done' : out.trim()}`);
+      const { out } = await enableFunnel(gatePort);
+      tailscale = await funnelStatus(gatePort);
+      console[tailscale.funnel ? 'log' : 'error'](`[start] enabling funnel ${gatePort}: ${tailscale.funnel ? 'done' : out.trim()}`);
     }
   }
-  origin = tailscale.host && (!isDev || tailscale.funnel) ? `https://${tailscale.host}` : null;
-  if (!origin && !isDev) console.warn('[start] Tailscale Funnel host not available — configure ingress in the web panel below');
+  // The host name exists as soon as the computer is signed in; it answers the internet only while Funnel is on.
+  origin = tailscale.funnel && tailscale.host ? `https://${tailscale.host}` : null;
+  const nextStep = funnelNextStep(tailscale, gatePort);
+  if (nextStep && origin) console.warn(`[start] The address below does not answer yet. ${nextStep}`);
+  else if (nextStep && !isDev) console.warn(`[start] No public address: only AI apps on this computer can connect. For web and mobile AIs: ${nextStep}. Then restart AkiMCP. Other ways to get a public address: section 0 of the panel`);
 }
 
 if (origin) {
@@ -224,6 +233,7 @@ panel = startPanel({
   passphrase,
   updateInfo,
   isDev,
+  explicitIngress: Boolean(tunnelCred || publicOrigin),
   onFatal: () => shutdown(1),
   getIngressState: () => ({ origin: liveOrigin, ingress: liveIngress, ingressError: liveIngressError }),
   onSaveIngress: () => { liveIngressError = null; },
@@ -242,24 +252,25 @@ lockWritten = true;
 if (process.env.MCP_SKIP_BROWSER_OPEN) {
   console.log(`[start] MCP_SKIP_BROWSER_OPEN set — not opening a browser (panel: ${panelUrl})`);
 } else {
-  try {
-    await openBrowser(panelUrl);
-  } catch (e) {
-    console.error(`[start] could not auto-open the panel (open manually: ${panelUrl}): ${e.message}`);
-  }
+  await openPanel(panelUrl);
 }
 console.log(`[start] Ready · Local MCP: http://127.0.0.1:${gatePort}/mcp · Web MCP: ${liveOrigin ? `${liveOrigin}/mcp` : 'Local-only (configure in Panel Section 0)'} · Panel: ${panelUrl}`);
+
+// Every launch with this data dir reads the same daemon.pid: one that never got its ports leaves the running akimcp's daemon alone.
+function stopOwnDaemon() {
+  if (lockWritten) killPostmanDaemon();
+}
 
 function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearLock();
   cloudflared?.kill();
-  killPostmanDaemon();
+  stopOwnDaemon();
   gateServer?.close();
   panel?.close();
   process.exit(code);
 }
 process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
-process.on('exit', () => { cloudflared?.kill(); killPostmanDaemon(); }); // safety net: never leave a child orphaned if this process exits abruptly
+process.on('exit', () => { cloudflared?.kill(); stopOwnDaemon(); }); // safety net: never leave a child orphaned if this process exits abruptly

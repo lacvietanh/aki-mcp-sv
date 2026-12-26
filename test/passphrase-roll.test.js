@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import './setup.js';
+import { home } from './setup.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-process.env.AKI_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aki-pass-'));
+const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'aki-pass-'));
+process.env.AKI_MCP_DATA_DIR = tmpData;
+process.on('exit', () => fs.rmSync(tmpData, { recursive: true, force: true }));
 const { loadOrCreatePassphrase, rotatePassphrase } = await import('../scripts/oauth.js');
 const { renderPanel } = await import('../scripts/config-page.js');
 
@@ -31,7 +33,7 @@ assert.ok(budaPane.includes('>https://example.test/mcp<'), 'Buda pane carries th
 assert.ok(budaPane.includes('data-v="Bearer SECRETTOK"'), 'Buda pane carries the Bearer header value');
 const geminiPane = live.split('id="tab-gemini"')[1].split('class="tabpane"')[0];
 assert.ok(geminiPane.includes('<strong>Next</strong>') && geminiPane.includes('<strong>Approve</strong>'), 'Gemini pane walks the Next / Approve account-linking flow');
-assert.ok(!geminiPane.includes('Client secret'), 'Gemini pane no longer asks for a pasted Client ID/Secret as a step');
+assert.ok(geminiPane.includes('leave Client ID and Client secret empty'), 'Gemini pane asks for no pasted Client ID/Secret');
 
 const secretPage = renderPanel({ origin: 'https://example.test', client: {}, passphrase: after, token: 't', accessToken: 'SECRETTOK', repoRoot: '/', rulesDir: '/', userDir: '/' });
 const outsideCopyAttr = secretPage.replace(/data-v="[^"]*"/g, '');
@@ -85,14 +87,12 @@ const aioboxSection = (page) => page.split('<section id="s8">')[1].split('</sect
 const pitch = aioboxSection(html);
 assert.ok(pitch.includes('All your AI. Working together.') && pitch.includes('href="https://aiobox.app/?from=akimcp-panel" target="_blank" rel="noopener noreferrer"'), 'AIObox pitch and its link-button');
 assert.ok(!/<img|<script|src=|\b(Mac|macOS|Windows|Linux)\b/.test(pitch), 'the pitch loads no remote asset and names no OS');
-assert.ok(os.homedir().startsWith(fs.realpathSync(os.tmpdir())), 'HOME is the suite preload temp dir, never the real one');
-const aioboxHome = path.join(os.homedir(), '.aki', 'aiobox');
+assert.equal(os.homedir(), home, 'HOME is the suite preload temp dir, never the real one');
+const aioboxHome = path.join(home, '.aki', 'aiobox');
 fs.mkdirSync(aioboxHome, { recursive: true });
 const installed = aioboxSection(renderPanel({ origin: null, client: {}, passphrase: after, token: 't', accessToken: 'SECRETTOK', repoRoot: '/', rulesDir: '/', userDir: '/' }));
 assert.ok(installed.includes('AIObox is installed on this computer') && !installed.includes('aiobox.app') && !installed.includes('<a '), 'the installed variant is one line with no link');
 const installedStrip = aioboxStrip(renderPanel({ origin: null, client: {}, passphrase: after, token: 't', accessToken: 'SECRETTOK', repoRoot: '/', rulesDir: '/', userDir: '/' }));
 assert.ok(installedStrip.includes('AIObox is installed on this computer') && !installedStrip.includes('<a '), 'once installed, the strip is the same one line with no link');
-fs.rmSync(aioboxHome, { recursive: true, force: true });
 
-fs.rmSync(process.env.AKI_MCP_DATA_DIR, { recursive: true, force: true });
 console.log('passphrase-roll.test.js: ok');

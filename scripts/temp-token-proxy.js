@@ -1,9 +1,10 @@
 // Shared dispatcher for temporary token operations: in-process (when running inside the live gatekeeper) or loopback HTTP proxy (stdio.js and CLI).
-import { readLock, isPidAlive } from './instance-lock.js';
+import { readLock } from './instance-lock.js';
+import { pidAlive } from './pid-alive.js';
 
 export async function callPanelTempApi(method, apiPath, body) {
   const lock = readLock();
-  if (!lock || !isPidAlive(lock.pid) || !lock.panelPort || !lock.token) {
+  if (!lock || !pidAlive(lock.pid) || !lock.panelPort || !lock.token) {
     throw new Error('akimcp gateway is not running; start it with `akimcp` first');
   }
   let res;

@@ -34,6 +34,7 @@ for (const tab of Object.keys(REMOTE_IDS)) {
 process.env.GATEKEEPER_PORT = '19997';
 const moved = render(null);
 assert.ok(moved.includes('tailscale funnel --bg 19997') && !moved.includes('tailscale funnel --bg 9999'), 'the re-sync command follows GATEKEEPER_PORT');
+assert.ok(render('https://box.tail0.ts.net:8443').includes('tailscale funnel --https=8443 off &amp;&amp; tailscale serve reset &amp;&amp; tailscale funnel --bg --https=8443 19997'), 'the re-sync command keeps the public port of the Funnel address');
 assert.ok(moved.includes('http://127.0.0.1:19997/mcp'), 'the local snippets follow GATEKEEPER_PORT');
 delete process.env.GATEKEEPER_PORT;
 

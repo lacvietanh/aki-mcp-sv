@@ -15,6 +15,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aiobox-mcp-test-')));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+process.env.AKI_MCP_DATA_DIR = path.join(home, '.aki', 'mcpsv');
 const { default: cdp } = await import('../scripts/cdp-engine.js');
 const { register, provider, parseHandle, formatHandle, stripHandle, extraRuleFiles, CALL_WAIT_MAX_S } = await import('../scripts/aiobox-mcp.js');
 const { GUIDE_URL } = await import('../scripts/aiobox-guide.js');

@@ -36,16 +36,17 @@ export const AIOBOX_CONNECT = {
   url: 'https://aiobox.app/?from=akimcp-connect',
 };
 
-// Panel section 0 tab-aiobox (Managed Stable Address); centralized here per BR-9 F1/F2/F5/F6 (no OS names, no hardcoded prices, static link).
+// Panel section 0 tab-aiobox (AIObox Tunnel); centralized here per BR-9 F1/F2/F5/F6 (no OS names, no hardcoded prices, static link).
 export const AIOBOX_TUNNEL = {
-  tabLabel: 'Managed Stable Address · AIObox',
-  introShort: 'no domain or Cloudflare account needed, paid in AIObox Energy',
-  headline: 'Managed Stable Address (Paid · AIObox Energy)',
-  summary: 'Want a steady HTTPS address without buying a domain or setting up a Cloudflare account? Request a managed tunnel from AIObox — install cloudflared, drop the credentials JSON and hostname into the Cloudflare Tunnel tab, and restart.',
-  pricing: 'Paid service billed in AIObox Energy. Submitting a request during manual-review beta uses 0 Energy; current availability and pricing live on aiobox.app/tunnels.',
-  cta: 'Request on AIObox',
+  name: 'AIObox Tunnel',
+  tabLabel: 'AIObox Tunnel',
+  introShort: 'your own address with no domain or Cloudflare account, paid in AIObox Energy',
+  headline: 'AIObox Tunnel (Paid · AIObox Energy)',
+  summary: 'Want your own steady HTTPS address without buying a domain or setting up a Cloudflare account? Get a tunnel file and its hostname from AIObox, and install cloudflared. In the Cloudflare Tunnel tab, upload the file, enter https:// and the hostname as the Origin, save, and restart.',
+  pricing: 'Paid service billed in AIObox Energy; current availability and pricing live on aiobox.app/tunnels.',
+  cta: 'Open AIObox Tunnel',
   url: 'https://aiobox.app/tunnels/?from=akimcp-panel-tunnel',
-  returnCue: 'Already have a cred.json from AIObox?',
+  returnCue: 'Already have a tunnel file from AIObox?',
   returnCta: 'Upload it in the Cloudflare Tunnel tab',
 };
 

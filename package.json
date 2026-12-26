@@ -24,11 +24,11 @@
     "url": "git+https://github.com/lacvietanh/aki-mcp-sv.git"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.13.0 || >=23.4.0"
   },
   "scripts": {
-    "start": "node ./scripts/start.js",
-    "dev": "node ./scripts/start.js --dev",
+    "start": "node ./bin/akimcp.js",
+    "dev": "node ./bin/akimcp.js --dev",
     "tool-calls": "node ./scripts/tool-calls-report.js",
     "test": "node --test --import ./test/setup.js --test-concurrency=1 --test-reporter=spec \"test/*.test.js\" \"scripts/postman/test/*.test.*\""
   },

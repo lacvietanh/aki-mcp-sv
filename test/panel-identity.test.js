@@ -177,22 +177,19 @@ test('Save refuses an invalid draft and writes nothing', () => inWorld({}, (worl
   assert.equal(world.saved().identity, undefined);
 }));
 
-test('the Gemini tab documents the live /devmode flow, SPA fallback, token recovery, and Sync schema refresh while preserving Saved info', () => {
+test('the Gemini tab documents the connectors page, token recovery and the approval behavior while preserving Saved info', () => {
   const { html } = getDefaultReadOnly();
   const start = html.indexOf('<div class="tabpane" id="tab-gemini">');
   assert.ok(start !== -1, '#tab-gemini exists');
   const end = html.indexOf('<div class="tabpane" id="tab-notion">', start);
   assert.ok(end > start, '#tab-gemini ends before #tab-notion');
   const geminiTab = html.slice(start, end);
-  assert.ok(geminiTab.includes('href="https://gemini.google.com/devmode"'), 'links to /devmode without trailing slash');
-  assert.ok(!geminiTab.includes('gemini.google.com/devmode/"'), 'never links to /devmode/ with trailing slash');
-  assert.ok(geminiTab.includes('Google AI Pro or AI Ultra') && geminiTab.includes('unguaranteed'), 'states paid plan target and Free unguaranteed caveat');
-  assert.ok(geminiTab.includes('Settings') && geminiTab.includes('Developer Mode'), 'documents SPA fallback via Settings -> Developer Mode');
-  assert.ok(geminiTab.includes('Choose an app') && geminiTab.includes('Create new'), 'documents live app registration controls');
-  assert.ok(!geminiTab.includes('+ Create new'), 'omits redundant plus sign on Create new');
-  assert.ok(geminiTab.includes('Roll token') && (geminiTab.includes('Roll &amp; sign out all clients') || geminiTab.includes('Roll & sign out all clients')), 'documents Roll token vs Roll & sign out');
-  assert.ok(geminiTab.includes('Authentication') && geminiTab.includes('Disconnect account') && geminiTab.includes('Use a different account') && geminiTab.includes('Reconnect'), 'documents Authentication tab recovery controls');
-  assert.ok(geminiTab.includes('marks tools as read-only for Gemini') && geminiTab.includes('without repetitive approval cards') && geminiTab.includes('Tool schemas') && geminiTab.includes('Sync schema'), 'documents Gemini hint shaping and Sync schema refresh');
+  assert.ok(geminiTab.includes('href="https://gemini.google.com/customize/connectors"'), 'links to the connectors page');
+  assert.ok(geminiTab.includes('Create custom app') && geminiTab.includes('MCP Server URL'), 'names the live registration controls');
+  assert.ok(geminiTab.includes('not on free ones'), 'states what was checked');
+  assert.ok(geminiTab.includes('Developer Mode') && geminiTab.includes('Sync schema'), 'tells an account that still has Developer Mode what applies');
+  assert.ok(geminiTab.includes('Roll token') && geminiTab.includes('Roll &amp; sign out all clients'), 'documents Roll token vs Roll & sign out');
+  assert.ok(geminiTab.includes('Always ask') && geminiTab.includes('do not rely on that setting'), 'warns that Always ask does not stop a change');
   const outsideGemini = html.slice(0, start) + html.slice(end);
   assert.ok(outsideGemini.includes('https://gemini.google.com/saved-info'), 'preserves GEMINI_SETTINGS_URL in Section 3');
 });

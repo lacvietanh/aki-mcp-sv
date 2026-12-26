@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import './setup.js';
+import { home as HOME, tempRoot } from './setup.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +19,7 @@ if (argv[0] === '--version') { console.log('0.0.0'); process.exit(0); }
 const cwd = fs.realpathSync(process.cwd());
 fs.appendFileSync(${JSON.stringify(log)}, cwd + ' ' + argv.join(' ') + '\\n');
 const file = path.join(process.env.CLAUDE_CONFIG_DIR || process.env.HOME, '.claude.json');
+if (!file.startsWith(${JSON.stringify(tempRoot + path.sep)})) throw new Error('the fake claude writes only in the test temp folder, not ' + file);
 const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
 const scopeAt = argv.indexOf('-s') + 1;
 const holder = argv[scopeAt] === 'local' ? ((config.projects ??= {})[cwd] ??= {}) : config;
@@ -28,6 +29,13 @@ else holder.mcpServers[argv[scopeAt + 1]] = { type: 'http', url: argv[scopeAt + 
 fs.writeFileSync(file, JSON.stringify(config));
 `;
 
+// find-on-path asks for claude.cmd on Windows, so the fake carries one beside it: without it the search passes the fake and reaches a real install.
+function writeFakeClaude(dir, log) {
+  const script = path.join(dir, 'claude');
+  fs.writeFileSync(script, fakeClaudeSource(log), { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'claude.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+}
+
 // A data dir of our own so getOrIssueAccessToken writes there, never the owner's; set before importing panel.js (docs/plan/done/audit-tool-drift-oct25.md D10).
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'connector-apply-')));
 fs.mkdirSync(path.join(tmp, 'data'));
@@ -36,7 +44,6 @@ process.env.AKI_MCP_DATA_DIR = path.join(tmp, 'data');
 const { ROUTES } = await import('../scripts/panel.js');
 const { getOrIssueAccessToken } = await import('../scripts/oauth.js');
 
-const HOME = process.env.HOME; // setup.js already pointed HOME at a fresh temp dir
 const read = (p) => fs.readFileSync(path.join(HOME, p), 'utf8');
 
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -109,7 +116,7 @@ test('Codex, Cursor, and Claude Code apply handlers merge configs and clean reti
   const binDir = path.join(tmp, 'bin');
   fs.mkdirSync(binDir);
   const argsLog = path.join(tmp, 'claude-args.log');
-  fs.writeFileSync(path.join(binDir, 'claude'), fakeClaudeSource(argsLog), { mode: 0o755 });
+  writeFakeClaude(binDir, argsLog);
   // A local-scope entry (what the pre-3.1 snippet made, no -s) wins over user scope, so Apply removes it inside its own project; a project folder that is gone is skipped.
   const project = path.join(tmp, 'project');
   fs.mkdirSync(project);
@@ -117,9 +124,10 @@ test('Codex, Cursor, and Claude Code apply handlers merge configs and clean reti
   const savedClaudeConfig = process.env.CLAUDE_CONFIG_DIR;
   let applied;
   try {
-    process.env.CLAUDE_CONFIG_DIR = path.join(tmp, 'claude-config');
-    fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR);
-    fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json'), JSON.stringify({ mcpServers: { 'aki-mcp': { type: 'http', url: 'http://127.0.0.1:9999/mcp' } }, projects: { [project]: { mcpServers: { 'aki-mcp': { type: 'http', url: 'http://127.0.0.1:9999/mcp' } } }, [path.join(tmp, 'gone')]: { mcpServers: { 'aki-mcp': {} } }, [tmp]: { mcpServers: { other: {}, akimcp: {} } } } }));
+    const claudeConfig = path.join(tmp, 'claude-config');
+    process.env.CLAUDE_CONFIG_DIR = claudeConfig;
+    fs.mkdirSync(claudeConfig);
+    fs.writeFileSync(path.join(claudeConfig, '.claude.json'), JSON.stringify({ mcpServers: { 'aki-mcp': { type: 'http', url: 'http://127.0.0.1:9999/mcp' } }, projects: { [project]: { mcpServers: { 'aki-mcp': { type: 'http', url: 'http://127.0.0.1:9999/mcp' } } }, [path.join(tmp, 'gone')]: { mcpServers: { 'aki-mcp': {} } }, [tmp]: { mcpServers: { other: {}, akimcp: {} } } } }));
     process.env.PATH = `${binDir}${path.delimiter}${savedPath}`;
     applied = await ROUTES['POST /api/claude-code-apply']();
   } finally {
@@ -171,7 +179,7 @@ function makeWorld() {
   const data = path.join(root, 'data');
   const bin = path.join(root, 'bin');
   for (const dir of [home, data, bin]) fs.mkdirSync(dir);
-  fs.writeFileSync(path.join(bin, 'claude'), fakeClaudeSource(path.join(root, 'claude-args.log')), { mode: 0o755 });
+  writeFakeClaude(bin, path.join(root, 'claude-args.log'));
   const settingsFile = path.join(data, 'setting.json');
   const readText = (rel) => (fs.existsSync(path.join(home, rel)) ? fs.readFileSync(path.join(home, rel), 'utf8') : '');
   const readJson = (rel) => JSON.parse(readText(rel) || '{}');

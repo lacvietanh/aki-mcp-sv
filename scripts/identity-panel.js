@@ -3,7 +3,7 @@ import { readSettings, writeSettings } from './allowlist.js';
 import { esc } from './html.js';
 import { IDENTITY, IDENTITY_PROBLEM, DEFAULT_NAME, DEFAULT_KEY, DEFAULT_PREFIX, resolveIdentity, candidateIdentity, aioboxFindsName, describeProblem, quoteValue } from './mcp-name.js';
 
-const RESTART = 'restart AkiMCP (press Ctrl+C in the terminal where it runs, then start it again the way you started it, for example npm start)';
+export const RESTART = 'restart AkiMCP (press Ctrl+C in the terminal where it runs, then start it again the way you started it, for example akimcp)';
 const SAME_TIME = 'the Claude app, AGY and Postman get it the next time they start';
 const withTools = (prefix) => (prefix ? `${prefix}*` : 'no prefix');
 const namesLine = ({ name, key, prefix }) => `${name} · ${key} · ${withTools(prefix)}`;

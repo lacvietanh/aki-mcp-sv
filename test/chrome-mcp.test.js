@@ -12,7 +12,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aki-chrome-mcp-'));
 const home = path.join(tmp, 'home');
 Object.assign(process.env, { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'AppData', 'Local') });
-process.env.AKI_CDP_PROFILES_DIR = path.join(tmp, 'profiles');
+const profilesDir = path.join(tmp, 'profiles');
+process.env.AKI_CDP_PROFILES_DIR = profilesDir;
 process.env.AKI_MCP_DATA_DIR = tmp;
 const { register } = await import('../scripts/chrome-mcp.js');
 const { getBrowserInfo } = await import('../scripts/chrome-profile.js');
@@ -44,7 +45,7 @@ async function runTests() {
   assert.deepEqual(parsed.profiles, [
     { id: 'Default', name: 'Person 1', userName: 'a@example.com', gaiaName: '', browser: chrome.name, isDefault: true, path: path.join(chrome.userDataDir, 'Default') },
   ]);
-  assert.equal(parsed.sharedRoot, process.env.AKI_CDP_PROFILES_DIR);
+  assert.equal(parsed.sharedRoot, profilesDir);
   assert.deepEqual(parsed.sharedProfiles, []);
 
   // 4. Verify all tool handlers exist
@@ -65,7 +66,7 @@ async function runTests() {
   assert.equal(JSON.parse((await call('chrome_stop', {})).content[0].text).stopped, false);
 
   // 7. While AIObox runs (windows.json appPid alive) and is served, chrome_launch refuses with one next and opens nothing.
-  const clone = path.join(process.env.AKI_CDP_PROFILES_DIR, 'chrome-profile-1');
+  const clone = path.join(profilesDir, 'chrome-profile-1');
   fs.mkdirSync(clone, { recursive: true });
   fs.writeFileSync(path.join(clone, 'Local State'), '{}');
   const map = path.join(home, '.aki', 'aiobox', 'cdp', 'windows.json');
@@ -100,8 +101,8 @@ async function runTests() {
   // The refusal names the id AIObox knows: any id the shared list returns, the clone of the browser asked for, and a placeholder when no url is given.
   fs.writeFileSync(map, JSON.stringify({ version: 1, appPid: process.pid, profiles: [] }));
   for (const id of ['aio-1700000000000', 'brave-profile-1']) {
-    fs.mkdirSync(path.join(process.env.AKI_CDP_PROFILES_DIR, id), { recursive: true });
-    fs.writeFileSync(path.join(process.env.AKI_CDP_PROFILES_DIR, id, 'Local State'), '{}');
+    fs.mkdirSync(path.join(profilesDir, id), { recursive: true });
+    fs.writeFileSync(path.join(profilesDir, id, 'Local State'), '{}');
   }
   assert.match((await call('chrome_launch', { profile: 'aio-1700000000000', url: 'https://example.com/' })).content[0].text, / url=https:\/\/example\.com\/ profileId=aio-1700000000000\)$/);
   assert.match((await call('chrome_launch', { profile: 'Profile 1', browser: 'brave' })).content[0].text, / profileId=brave-profile-1\)$/);
