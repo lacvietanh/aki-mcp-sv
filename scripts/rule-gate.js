@@ -7,6 +7,7 @@ import { served } from './mcp-name.js';
 import { assembleRuleContext } from './rule-context.js';
 import { pathsOf, filePathsOf, rulesFor, routeRulesFor, rulesBlock, rulesLine, contentSha } from './project-rules.js';
 import { staleLine } from './session-file.js';
+import { taskReminder } from './task-mcp.js';
 
 const RECEIPT_ARG = 'receipt';
 const SS_ARG = 'ss';
@@ -44,6 +45,12 @@ export function withReceipt(inputSchema) {
 function withSsLine(result, ss) {
   if (ss === undefined || ss === '' || !Array.isArray(result?.content)) return result;
   const line = staleLine(ss);
+  return line ? { ...result, content: [...result.content, { type: 'text', text: line }] } : result;
+}
+
+// A ran call also ends with the one line naming background tasks that reached a reminder; a call this gate turns away or a rule push never spends it.
+function withTaskReminder(result, ss, now) {
+  const line = Array.isArray(result?.content) ? taskReminder(ss, now) : null;
   return line ? { ...result, content: [...result.content, { type: 'text', text: line }] } : result;
 }
 
@@ -162,7 +169,8 @@ function claimShown(receipt, files, shaOf) {
         { type: 'text', text: `Core reminder: scope strictly to the request, verify before claiming done, keep \`ss\` current, and open replies with \`[RULES]\` naming rules actually read.${active ? ` Active rule files (readable with ${served('read_text_file')}, or call ${served('akidevrule_context')} without knownReceipt): ${active}.` : ` Call ${served('akidevrule_context')} without knownReceipt to reload full rules.`}` },
       ] };
     }
-    return withSsLine(await (hadSchema ? handler(own, ...rest) : handler(...rest)), ss);
+    const result = await (hadSchema ? handler(handler.takesSs ? { ...own, ss } : own, ...rest) : handler(...rest));
+    return withTaskReminder(withSsLine(result, ss), ss, now());
   };
 }
 

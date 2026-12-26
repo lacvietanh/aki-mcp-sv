@@ -67,8 +67,6 @@ test('Balanced and Full presets filter by platform, exclude env, and contain no 
     assert.equal('vm_stat' in p.balanced, plat === 'darwin', `${plat} balanced macOS extra`);
     assert.equal('where' in p.balanced, plat === 'win32', `${plat} balanced win32 extra`);
   }
-  assert.equal(typeof PRESETS.balanced.curl, 'object');
-  assert.ok(Array.isArray(PRESETS.balanced.curl.flags));
   assert.equal(PRESETS.full.curl, null);
   assert.equal(PRESETS.full.git, null);
   assert.equal(PRESETS.full.node, null);

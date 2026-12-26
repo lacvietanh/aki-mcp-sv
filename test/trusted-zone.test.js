@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'aki-trusted-')));
+process.on('exit', () => rmSync(tmp, { recursive: true, force: true }));
 const home = path.join(tmp, 'home');
 const zone = path.join(home, '.claude', 'skills');
 mkdirSync(zone, { recursive: true });
@@ -81,6 +82,5 @@ for (const over of [dataDir, path.join(home, '.aki'), home]) {
 assert.deepEqual(loadAllowlistDirs(), zonesBefore, 'a refused save leaves the zones as they were');
 await saveZones([zone, path.join(home, '.aki', 'akidevrule')]);
 assert.equal(await resolveRealWritable(ssFile), ssFile, 'narrower zones leave ss files writable');
-rmSync(tmp, { recursive: true, force: true });
 
 console.log('PASS: trusted script zones — run by default, unwritable by the file tools');

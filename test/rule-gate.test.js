@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Every tool that acts refuses a call without the current rule receipt (scripts/rule-gate.js, docs/plan/done/rule-receipt-gate.md); read-only tools never ask for one.
-import './setup.js';
+import { home, dataDir } from './setup.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
@@ -66,8 +67,8 @@ const noSchema = handlerGate.gate(async (...args) => { seen.push(args); return '
 assert.equal(await noSchema({ receipt: A }, 'extra'), 'ok');
 assert.deepEqual(seen.pop(), ['extra'], 'a tool registered without inputs still gets only extra');
 const withSchema = handlerGate.gate(async (...args) => { seen.push(args); return 'ok'; }, true);
-assert.equal(await withSchema({ receipt: A, path: '/x' }, 'extra'), 'ok');
-assert.deepEqual(seen.pop(), [{ path: '/x' }, 'extra'], 'receipt is stripped before the tool sees its input');
+assert.equal(await withSchema({ receipt: A, ss: '/s', path: '/x' }, 'extra'), 'ok');
+assert.deepEqual(seen.pop(), [{ path: '/x' }, 'extra'], 'receipt and ss are stripped before the tool sees its input');
 assert.equal((await withSchema({ path: '/x' }, 'extra')).isError, true);
 assert.equal(seen.length, 0, 'a refused call never reaches the tool');
 
@@ -163,6 +164,17 @@ assert.equal(readR1.content[0].text, 'w');
 assert.match(readR1.content[1].text, /^Rule files applying to this path \(separate from this tool's output; .*AGENTS\.md \(sha256 [a-f0-9]{12}\)\. Readable with aki__read_text_file\.$/);
 assert.doesNotMatch(readR1.content[1].text, /follow|\?/i, 'the line names the files and gives no order: host AI firewalls stop on read output that tells the model what to do');
 
+// GEMINI.md is for one model line, whose CLIs load it themselves: no call waits for it and no result names it.
+const g1 = path.join(tmp, 'g1');
+fs.mkdirSync(g1);
+fs.writeFileSync(path.join(g1, 'GEMINI.md'), '# gemini line only\n');
+const besideGemini = await write(path.join(g1, 'a.txt'), reloaded);
+assert.ok(!newReceipt(besideGemini), text(besideGemini));
+const readG1 = await client.callTool({ name: 'aki__read_text_file', arguments: { path: path.join(g1, 'a.txt') } });
+assert.equal(readG1.content[0].text, 'w');
+assert.match(readG1.content[1].text, /CLAUDE\.md \(sha256 [a-f0-9]{12}\)/);
+assert.doesNotMatch(readG1.content[1].text, /GEMINI/);
+
 assert.deepEqual(await rulesFor([path.join(path.dirname(tmp), 'elsewhere', 'x.txt')], [r1]), [], 'a path outside every root has no rules');
 assert.deepEqual(await rulesFor([], [tmp]), [], 'no path, no rules');
 assert.deepEqual(await rulesFor([path.join(r1, 'src', 'new', 'deep.txt')], [tmp]), [path.join(tmp, 'CLAUDE.md'), path.join(r1, 'AGENTS.md')], 'a path not created yet walks up from its nearest folder, top-down');
@@ -211,23 +223,23 @@ for (const n of ['a', 'b', 'c']) {
   assert.ok(!r.isError && !newReceipt(r), `the new receipt runs every one of them: ${text(r)}`);
 }
 // The rules a file type routes to (the AkiDevRule route map) join the same chain the first time a gated call writes that type.
-const ruleDir = path.join(os.homedir(), '.aki', 'akidevrule');
+const ruleDir = path.join(home, '.aki', 'akidevrule');
 fs.mkdirSync(ruleDir, { recursive: true });
 fs.writeFileSync(path.join(ruleDir, 'route-map.json'), JSON.stringify({
   routes: [{ rules: ['RULE-coding.md', 'RULE-pattern-core.md'], ext: ['js'] }, { rules: ['RULE-docs.md'], ext: ['md'] }],
-  ungated: { segments: ['/.aki/'], prefixes: ['/nowhere/'], dirs: ['scratchpad'] },
+  ungated: { segments: ['/.aki/'], prefixes: ['/nowhere/'], dirs: ['ungated-by-map'] },
 }));
 for (const [f, body] of [['RULE-coding.md', '# coding rule'], ['RULE-pattern-core.md', '# pattern rule'], ['RULE-docs.md', '# docs rule']]) fs.writeFileSync(path.join(ruleDir, f), `${body}\n`);
 const r4 = path.join(tmp, 'r4');
 fs.mkdirSync(path.join(r4, '.git'), { recursive: true });
-fs.mkdirSync(path.join(r4, 'scratchpad'));
+fs.mkdirSync(path.join(r4, 'ungated-by-map'));
 const base = (await client.callTool({ name: 'aki__akidevrule_context', arguments: { workingPath: r4 } })).structuredContent.receipt;
 const codeFirst = await write(path.join(r4, 'a.js'), base);
 assert.match(codeFirst.content[1].text, /# coding rule[\s\S]*# pattern rule/, 'a first code write gets the code rules');
 assert.doesNotMatch(codeFirst.content[1].text, /# docs rule/, 'and not the rules of another file type');
 const recCode = newReceipt(codeFirst);
 assert.ok(!newReceipt(await write(path.join(r4, 'b.js'), recCode)), 'the next code write runs');
-assert.ok(!newReceipt(await write(path.join(r4, 'scratchpad', 'note.md'), recCode)), 'a path the map leaves ungated pushes nothing');
+assert.ok(!newReceipt(await write(path.join(r4, 'ungated-by-map', 'note.md'), recCode)), 'a path the map leaves ungated pushes nothing');
 const docsFirst = await write(path.join(r4, 'README.md'), recCode);
 assert.match(docsFirst.content[1].text, /# docs rule/, 'the first .md write after code gets the docs rules');
 assert.doesNotMatch(docsFirst.content[1].text, /# coding rule/, 'rules already delivered are not pushed again');
@@ -251,8 +263,25 @@ try {
 }
 fs.rmSync(mapFile);
 
+// A command matching route-map.json `runs` patterns (data only, no client hook code) is held back once per chat until the test rules go out; any other command runs.
+fs.writeFileSync(path.join(ruleDir, 'RULE-test.md'), '# test rule\n');
+const runMap = { routes: [], ungated: {}, runs: { rules: ['RULE-test.md', 'RULE-gone.md'], commands: ['^ls\\s+smoke\\b'] } };
+const runBase = (await client.callTool({ name: 'aki__akidevrule_context', arguments: { workingPath: r4 } })).structuredContent.receipt;
+const runCall = (name, command, receipt) => client.callTool({ name: `aki__${name}`, arguments: { command, cwd: r4, receipt } });
+assert.ok(!newReceipt(await runCall('run_cmd', 'ls smoke', runBase)), 'without a map no command is held back');
+fs.writeFileSync(mapFile, JSON.stringify(runMap));
+assert.ok(!newReceipt(await runCall('run_cmd', 'ls', runBase)), 'a command that is no run goes through');
+for (const name of ['run_cmd', 'task_start']) {
+  const held = await runCall(name, 'ls smoke', runBase);
+  assert.match(text(held), /^RULE_PUSH: Not run yet/, `${name} holds a run back`);
+  assert.match(held.content.map((c) => c.text).join('\n'), /# test rule|RULE-test\.md \(sha256/, `${name} names the test rules`);
+  assert.doesNotMatch(text(await runCall(name, 'ls smoke', newReceipt(held))), /^RULE_PUSH/, `${name} runs it on the retry`);
+}
+fs.rmSync(mapFile);
+
 // An acting call that names its chat's ss ends with one line when that file is missing or behind, and with nothing while it is current.
 const { SS_DIR, shapeOf } = await import('../scripts/session-file.js');
+assert.equal(SS_DIR, path.join(tmp, 'data', 'ss'), 'the ss file written below belongs to this test');
 const ssFile = path.join(SS_DIR, 'demo', '2026.10.24-1812-ab.md');
 const ssReceipt = (await client.callTool({ name: 'aki__akidevrule_context', arguments: { workingPath: tmp } })).structuredContent.receipt;
 const ssCall = (ss, p = path.join(tmp, 'ss-target.txt')) => client.callTool({ name: 'aki__write_file', arguments: { path: p, content: 's', receipt: ssReceipt, ss } });
@@ -266,6 +295,24 @@ assert.equal((await ssCall(ssFile)).content.at(-1).text, `ss: ${ssFile} · last 
 assert.equal((await ssCall('/etc/hosts')).content.at(-1).text, 'ss: not an ss path, ignored');
 assert.equal((await client.callTool({ name: 'aki__write_file', arguments: { path: path.join(tmp, 'ss-target.txt'), content: 's', ss: ssFile } })).content.length, 1, 'a refused call gets no ss line');
 
+// An acting call ends with one line about a chat's task due a reminder; a rule push does not use it up. The record needs a live stand-in: the reminder skips its own process.
+const standIn = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+standIn.unref();
+process.on('exit', () => standIn.kill('SIGKILL'));
+const tasksFile = path.join(tmp, 'data', 'tasks.json');
+await client.callTool({ name: 'aki__task_start', arguments: { command: 'node -v', cwd: tmp, taskId: 'quick', receipt: ssReceipt, ss: ssFile } });
+const recorded = JSON.parse(fs.readFileSync(tasksFile, 'utf8')).quick;
+assert.equal(recorded.ss, ssFile, 'the record names the chat that started the task');
+fs.writeFileSync(tasksFile, JSON.stringify({ 'dev-server': { taskId: 'dev-server', pid: standIn.pid, command: 'npm run dev', cwd: tmp, startTime: recorded.startTime, status: 'running', ss: ssFile } }));
+clockOffset = 25 * 3600_000;
+const reanchor = await ssCall(undefined);
+assert.match(text(reanchor), /^RULE_PUSH: Not run yet/);
+assert.doesNotMatch(text(reanchor), /still running in the background/);
+const reminded = (await ssCall(undefined)).content;
+assert.deepEqual([reminded.length, reminded[1]?.text.includes(`dev-server (\`npm run dev\` in ${tmp}, started 1 day ago by the chat of ss ${ssFile})`)], [2, true], JSON.stringify(reminded));
+assert.equal((await ssCall(undefined)).content.length, 1, 'said once, not on every call');
+clockOffset = 0;
+
 const big = path.join(tmp, 'big', 'CLAUDE.md');
 fs.mkdirSync(path.dirname(big));
 fs.writeFileSync(big, `# big\n${'x'.repeat(40 * 1024)}\n`);
@@ -275,8 +322,8 @@ assert.doesNotMatch(capped, /follow/i);
 assert.ok(capped.length < 2048, 'a file over the cap is named, not inlined');
 
 // Generic extraRuleFiles(own) seam: pushes external guides, blocks depth >= 1 @import exfiltration, deduplicates via claimShown, and fails open.
-const extraDir = path.join(os.homedir(), '.aki', 'custom-guides');
-const secretInAki = path.join(os.homedir(), '.aki', 'mcpsv', 'auth.json');
+const extraDir = path.join(home, '.aki', 'custom-guides');
+const secretInAki = path.join(dataDir, 'auth.json');
 fs.mkdirSync(extraDir, { recursive: true });
 fs.mkdirSync(path.dirname(secretInAki), { recursive: true });
 fs.writeFileSync(secretInAki, 'NEVER_LEAK_THIS_AUTH_SECRET\n');

@@ -1,10 +1,11 @@
-// Project rules a tool call touches (docs/plan/done/akimcp-tool-refactor.md D23): Claude Code, Codex and Gemini CLI load CLAUDE.md/AGENTS.md beside the code they work on, so a tool that touches a path finds the rule files from that path up to the AkiMCP root holding it.
+// Project rules a tool call touches (docs/plan/done/akimcp-tool-refactor.md D23): Claude Code and Codex load CLAUDE.md/AGENTS.md beside the code they work on, so a tool that touches a path finds the rule files from that path up to the AkiMCP root holding it.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { getRoots, containedIn } from './roots.js';
+import { getRoots, containedIn, resolveUnderRoot } from './roots.js';
 import { PROJECT_FILES } from './rule-context.js';
+import { splitCommand, stem, walk } from './command-text.js';
 import { served } from './mcp-name.js';
 
 // Input names the tools use for a path they touch; a relative path is skipped (its base differs per tool).
@@ -169,9 +170,59 @@ async function routedRules(map, file, projectDir) {
   return rules;
 }
 
+const ruleDirOf = (home) => path.join(home, '.aki', 'akidevrule');
+const installedRule = (ruleDir, rule) => fs.realpath(path.join(ruleDir, rule)).catch(() => null);
+
+// Pure data-driven matcher over AkiDevRule's route-map.json `runs` block, using command-text.js (loads no client hook code).
+export function commandMatchesRuns(command, runs, cwd, home = os.homedir()) {
+  if (!runs || typeof runs !== 'object') return false;
+  let argv;
+  try { argv = splitCommand(String(command ?? '')); } catch { return false; } // the shell tool refuses it by itself
+  if (!argv.length) return false;
+  const pkgLead = runs.packageLead || '(?:npm|pnpm|yarn|bun)';
+  const cmdRes = (runs.commands || []).map((p) => new RegExp(p.replaceAll('{PACKAGE}', pkgLead)));
+  const toolTestRe = runs.toolTest ? new RegExp(runs.toolTest) : null;
+  const readersRe = runs.readers ? new RegExp(runs.readers) : null;
+  const fileRes = (runs.files || []).map((f) => new RegExp(f.re, 'i'));
+  const starters = runs.starters ? Object.fromEntries(Object.entries(runs.starters).map(([k, v]) => [k, new RegExp(v)])) : {};
+  const inlineRes = {};
+  for (const [lang, spec] of Object.entries(runs.inline || {})) {
+    inlineRes[lang] = [spec?.writes && new RegExp(spec.writes), spec?.deletes && new RegExp(spec.deletes)].filter(Boolean);
+  }
+  let hit = false;
+  walk(argv, { home, temp: os.tmpdir(), cwd }, {
+    call(callArgv) {
+      if (hit || !callArgv.length) return;
+      const line = callArgv.join(' ');
+      if (cmdRes.some((re) => re.test(line)) || (toolTestRe && toolTestRe.test(line))) { hit = true; return; }
+      const name = stem(callArgv[0]);
+      if (readersRe?.test(line) && !starters[name]?.test(line)) return;
+      if (callArgv.slice(1).some((a) => !a.startsWith('-') && fileRes.some((re) => re.test(a.split(path.sep).join('/'))))) hit = true;
+    },
+    code({ lang, text }) {
+      if (!hit && inlineRes[lang]?.some((re) => re.test(text))) hit = true;
+    },
+    unread() {
+      hit = true;
+    },
+  });
+  return hit;
+}
+
+// The rules a command loads before it runs, by the same map's `runs`: a test, an installer, a CI step's command, or a script or inline code that writes or deletes. Reads data only (never imports code from ~/.claude/hooks).
+export async function runRulesFor({ command, cwd }, home = os.homedir()) {
+  const ruleDir = ruleDirOf(home);
+  const runs = (await routeMap(path.join(ruleDir, 'route-map.json')))?.runs;
+  if (!runs || !Array.isArray(runs.rules)) return [];
+  let dir = cwd;
+  try { dir = resolveUnderRoot(cwd); } catch { dir = cwd || process.cwd(); }
+  if (!commandMatchesRuns(command, runs, dir, home)) return [];
+  return (await Promise.all(runs.rules.map((rule) => installedRule(ruleDir, rule)))).filter(Boolean);
+}
+
 // Installed rule files the written paths route to; none without a map, for a folder, or for a path outside every root.
 export async function routeRulesFor(paths, roots = getRoots(), home = os.homedir()) {
-  const ruleDir = path.join(home, '.aki', 'akidevrule');
+  const ruleDir = ruleDirOf(home);
   const mapFile = path.join(ruleDir, 'route-map.json');
   const map = await routeMap(mapFile);
   if (!map) return [];
@@ -185,10 +236,8 @@ export async function routeRulesFor(paths, roots = getRoots(), home = os.homedir
       const root = deepestRoot(file, realRoots);
       if (!root) continue;
       for (const rule of await routedRules(map, file, await projectDirOf(file, root))) {
-        try {
-          const real = await fs.realpath(path.join(ruleDir, rule));
-          if (!out.includes(real)) out.push(real);
-        } catch { /* that rule file is not installed */ }
+        const real = await installedRule(ruleDir, rule);
+        if (real && !out.includes(real)) out.push(real);
       }
     }
   } catch (error) {

@@ -19,7 +19,7 @@ export const PRESET_META = {
   },
   full: {
     label: 'Full',
-    caption: 'All normal dev/ops tools + interpreters; seatbelt blocks irreversible commands, not a sandbox.',
+    caption: 'All normal dev/ops tools + interpreters; command guard still blocks destructive actions, not a sandbox.',
   },
 };
 
@@ -310,10 +310,6 @@ export function loadAllowlistState() {
 
 export function loadAllowlist() {
   return loadAllowlistState().effective;
-}
-
-export function isDenyGuardsEnabled() {
-  return loadAllowlistState().denyGuards;
 }
 
 // Folder SSoT twin of loadAllowlist(): read fresh from setting.json on every call.

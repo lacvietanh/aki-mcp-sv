@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 // userdata.js reads AKI_MCP_DATA_DIR at import: an empty dir means the DEFAULT allowlist, never the machine owner's edited one.
-process.env.AKI_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-mcp-test-'));
-process.on('exit', () => fs.rmSync(process.env.AKI_MCP_DATA_DIR, { recursive: true, force: true }));
+const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-mcp-test-'));
+process.env.AKI_MCP_DATA_DIR = tmpData;
+process.on('exit', () => fs.rmSync(tmpData, { recursive: true, force: true }));
 const { Shell } = await import('../scripts/shell-mcp.js');
 const { MAX_SHOWN } = await import('../scripts/output-shape.js');
 
@@ -54,13 +55,22 @@ async function run() {
   assert.throws(() => allowed('git tag -f 3.0.0 HEAD'), /write form.*bare "git" to shell\.allowlist\.added in .*setting\.json/, 'a git write form says how to allow it');
 
   // Bare "git" added to setting.json allows every write form on the next call, no restart, even listed twice beside the default git entry.
-  const settingsPath = path.join(process.env.AKI_MCP_DATA_DIR, 'setting.json');
+  const settingsPath = path.join(tmpData, 'setting.json');
   fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { added: ['git', 'rm', 'git'], revoked: [] } } }));
   for (const cmd of ['git tag -f 3.0.0 HEAD', 'git tag -d v1', 'git push', 'git branch -D x']) {
     assert.doesNotThrow(() => allowed(cmd), cmd);
   }
   fs.rmSync(settingsPath);
   assert.throws(() => allowed('git tag -f 3.0.0 HEAD'), /write form/, 'removing the entry restores the read-only default');
+
+  // A git row that also lists commit may make a new tag; deleting or moving one stays refused.
+  fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { added: [['git', 'status', 'tag', 'branch', 'commit']] } } }));
+  const refusal = (cmd) => { try { allowed(cmd); return ''; } catch (e) { return e.message; } };
+  const newTags = ['git tag 9.9.9', 'git tag 9.9.9 0123abc', "git tag -a 9.9.9 -m 'v9.9.9: x'", 'git tag --annotate 9.9.9 --message x', 'git tag 9.9.9 --message=x'];
+  assert.deepEqual(newTags.map((cmd) => [cmd, refusal(cmd)]).filter(([, why]) => why).map(([cmd]) => cmd), [], 'a new tag runs');
+  const notNewTags = ['git tag -d 9.9.9', 'git tag --delete 9.9.9', 'git tag --del 9.9.9', 'git tag -f 9.9.9', 'git tag --force 9.9.9', 'git tag -a -f 9.9.9 -m x', 'git tag -am x 9.9.9', 'git tag -s 9.9.9', 'git tag -m -m -d 9.9.9', 'git tag -a -m x', 'git tag 9.9.9 HEAD extra', 'git branch new'];
+  assert.deepEqual(notNewTags.filter((cmd) => !/write form/.test(refusal(cmd))), [], 'anything else stays a refused write form');
+  fs.rmSync(settingsPath);
 
   // A command returns stdout, plus stderr under [stderr] when there is any; a failing one adds why it failed.
   const node = (code) => shell.run(process.execPath, ['-e', code], process.cwd());
@@ -159,15 +169,19 @@ async function run() {
     assert.throws(() => allowed(cmd), `Balanced should refuse: ${cmd}`);
   }
 
-  // env de-prefixing (F2): a hand-added "env" entry never bypasses the target binary check
+  // env de-prefixing (F2) + Safe/Balanced code-loading env guard: env never bypasses the target binary or smuggles code via env vars
   fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'safe', added: [['env', 'PATH=/usr/bin'], 'env'], revoked: [] } } }));
   assert.doesNotThrow(() => allowed('env FOO=bar git status'), 'env prefix + allowed command passes');
+  assert.doesNotThrow(() => allowed('env NODE_OPTIONS=--max-old-space-size=4096 git status'), 'safe NODE_OPTIONS passes on Safe');
+  assert.throws(() => allowed('env PATH=/x git status'), /^Error: env PATH /, 'PATH override refused on Safe');
+  assert.throws(() => allowed('env GIT_SSH_COMMAND=sh git status'), /^Error: env GIT_SSH_COMMAND /, 'GIT_SSH_COMMAND refused on Safe');
+  assert.throws(() => allowed('env NODE_OPTIONS=--import=./x.js git status'), /^Error: env NODE_OPTIONS /, 'code-loading NODE_OPTIONS refused on Safe');
   assert.throws(() => allowed('env PATH=/x docker ps'), /"docker ps" is not in the allowlist/, 'env prefix re-checks real binary');
   assert.throws(() => allowed('env PATH=/x rm -rf /'), /"rm -rf" is not in the allowlist/, 'env prefix cannot smuggle rm on Safe');
   assert.throws(() => allowed('env -S "git status"'), /"env" flags/, 'env flags refused');
   assert.throws(() => allowed('env FOO=1'), /requires a command/, 'bare env refused');
 
-  // Deny layer (E5): active across all presets (including Full), one allow + one refuse case per rule
+  // Command guard: active across all presets (including Full), one allow + one refuse case per rule (no real command runs here)
   fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'full', added: ['dd', 'mkfs.ext4', 'fdisk', 'parted', 'wipefs', 'diskutil', 'shutdown', 'reboot', 'halt', 'poweroff', 'killall', 'sudo', 'su', 'doas', 'chown', 'dropdb'], revoked: [] } } }));
   for (const okCmd of [
     'rm -rf dist',
@@ -186,57 +200,73 @@ async function run() {
     'docker system prune -f',
     'kubectl delete pod mypod',
   ]) {
-    assert.doesNotThrow(() => allowed(okCmd), `Full deny-layer allow case: ${okCmd}`);
+    assert.doesNotThrow(() => allowed(okCmd), `Full command-guard allow case: ${okCmd}`);
   }
   for (const [badCmd, pat] of [
-    ['rm -rf /', /refused by deny guard/i],
-    ['rm -rf /*', /refused by deny guard/i],
-    ['rm -rf ~', /refused by deny guard/i],
-    ['rm -rf ..', /refused by deny guard/i],
-    ['rm --no-preserve-root /tmp/x', /refused by deny guard/i],
-    ['rm -rf', /refused by deny guard/i],
-    ['env PATH=/x rm -rf /', /refused by deny guard/i],
-    ['chmod -R 777 /', /refused by deny guard/i],
-    ['chmod -R 777 /etc', /refused by deny guard/i],
-    ['chown -R root /usr', /refused by deny guard/i],
-    ['dd if=/dev/zero of=/dev/disk0', /refused by deny guard/i],
-    ['mkfs.ext4 /dev/sda1', /refused by deny guard/i],
-    ['fdisk /dev/sda', /refused by deny guard/i],
-    ['parted /dev/sda', /refused by deny guard/i],
-    ['wipefs -a /dev/sda', /refused by deny guard/i],
-    ['diskutil eraseDisk APFS Test disk2', /refused by deny guard/i],
-    ['shutdown -h now', /refused by deny guard/i],
-    ['reboot', /refused by deny guard/i],
-    ['halt', /refused by deny guard/i],
-    ['poweroff', /refused by deny guard/i],
-    ['killall Finder', /refused by deny guard/i],
-    ['sudo ls', /refused by deny guard/i],
-    ['su -', /refused by deny guard/i],
-    ['doas ls', /refused by deny guard/i],
-    ['git push --force origin main', /refused by deny guard/i],
-    ['git push -f origin main', /refused by deny guard/i],
-    ['git reset --hard', /refused by deny guard/i],
-    ['git clean -fdx', /refused by deny guard/i],
-    ['git clean -fxd', /refused by deny guard/i],
-    ['git filter-branch --all', /refused by deny guard/i],
-    ['git filter-repo --force', /refused by deny guard/i],
-    ['git -c core.sshCommand=sh status', /refused by deny guard/i],
-    ['git config user.name test', /refused by deny guard/i],
-    ['npm publish', /refused by deny guard/i],
-    ['npm unpublish pkg@1.0.0', /refused by deny guard/i],
-    ['gh release delete v1.0.0', /refused by deny guard/i],
-    ['docker system prune --volumes', /refused by deny guard/i],
-    ['kubectl delete namespace prod', /refused by deny guard/i],
-    ['dropdb prod', /refused by deny guard/i],
+    ['rm -rf /', /\[guard: protected-folder/i],
+    ['rm -rf /*', /\[guard: protected-folder/i],
+    ['rm -rf ~', /\[guard: protected-folder/i],
+    ['rm -rf ..', /\[guard: protected-folder/i],
+    [`rm -rf ${path.dirname(os.homedir())}`, /\[guard: protected-folder/i],
+    ['rm --no-preserve-root /tmp/x', /\[guard: protected-folder/i],
+    ['rm -rf', /\[guard: protected-folder/i],
+    ['env PATH=/x rm -rf /', /\[guard: protected-folder/i],
+    ['chmod -R 777 /', /\[guard: protected-folder/i],
+    ['chmod -R 777 /etc', /\[guard: protected-folder/i],
+    ['chown -R root /usr', /\[guard: protected-folder/i],
+    ['dd if=/dev/zero of=/dev/disk0', /\[guard: whole-computer/i],
+    ['mkfs.ext4 /dev/sda1', /\[guard: whole-computer/i],
+    ['fdisk /dev/sda', /\[guard: whole-computer/i],
+    ['parted /dev/sda', /\[guard: whole-computer/i],
+    ['wipefs -a /dev/sda', /\[guard: whole-computer/i],
+    ['diskutil eraseDisk APFS Test disk2', /\[guard: whole-computer/i],
+    ['shutdown -h now', /\[guard: whole-computer/i],
+    ['reboot', /\[guard: whole-computer/i],
+    ['halt', /\[guard: whole-computer/i],
+    ['poweroff', /\[guard: whole-computer/i],
+    ['killall Finder', /\[guard: whole-computer/i],
+    ['sudo ls', /\[guard: whole-computer/i],
+    ['su -', /\[guard: whole-computer/i],
+    ['doas ls', /\[guard: whole-computer/i],
+    ['git push --force origin main', /\[guard: published/i],
+    ['git push -f origin main', /\[guard: published/i],
+    ['git reset --hard', /\[guard: uncommitted-work/i],
+    ['git clean -fdx', /\[guard: uncommitted-work/i],
+    ['git clean -fxd', /\[guard: uncommitted-work/i],
+    ['git filter-branch --all', /\[guard: published/i],
+    ['git filter-repo --force', /\[guard: published/i],
+    ['git -c core.sshCommand=sh status', /\[guard: whole-computer/i],
+    ['git config user.name test', /\[guard: whole-computer/i],
+    ['npm publish', /\[guard: published/i],
+    ['npm unpublish pkg@1.0.0', /\[guard: published/i],
+    ['gh release delete v1.0.0', /\[guard: published/i],
+    ['docker system prune --volumes', /\[guard: stored-data/i],
+    ['kubectl delete namespace prod', /\[guard: stored-data/i],
+    ['dropdb prod', /\[guard: stored-data/i],
   ]) {
-    assert.throws(() => allowed(badCmd), pat, `Full deny-layer refuse case: ${badCmd}`);
+    assert.throws(() => allowed(badCmd), pat, `Full command-guard refuse case: ${badCmd}`);
   }
 
-  // Opt-out setting shell.allowlist.denyGuards: false disables the deny layer for raw Full
-  fs.writeFileSync(settingsPath, JSON.stringify({ shell: { allowlist: { preset: 'full', denyGuards: false, added: [], revoked: [] } } }));
-  assert.doesNotThrow(() => allowed('git reset --hard'));
-  assert.doesNotThrow(() => allowed('npm publish'));
-  fs.rmSync(settingsPath);
+  // Entry-point wiring for both run_cmd and task_start with a harmless command (even if the guard failed, chmod u+rwX on a temp folder deletes nothing).
+  const { taskStart } = await import('../scripts/task-mcp.js');
+  const guardedDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'shell-guard-entry-')));
+  try {
+    fs.writeFileSync(settingsPath, JSON.stringify({ folders: [guardedDir], shell: { allowlist: { preset: 'balanced', added: [], revoked: [] } } }));
+    const harmlessHit = `chmod -R u+rwX ${guardedDir}`;
+    const refusedRun = await new Shell().execute(harmlessHit, guardedDir);
+    assert.equal(refusedRun.isError, true);
+    assert.match(refusedRun.content[0].text, /^rejected: (?!rejected: ).*\[guard: protected-folder/);
+    await assert.rejects(taskStart({ command: harmlessHit, cwd: guardedDir }), /\[guard: protected-folder/);
+
+    // Legacy opt-out shell.allowlist.denyGuards: false still disables every guard rule for backwards compatibility.
+    fs.writeFileSync(settingsPath, JSON.stringify({ folders: [guardedDir], shell: { allowlist: { preset: 'full', denyGuards: false, added: [], revoked: [] } } }));
+    assert.doesNotThrow(() => allowed('git reset --hard'));
+    assert.doesNotThrow(() => allowed('npm publish'));
+    assert.doesNotThrow(() => allowed(harmlessHit));
+  } finally {
+    fs.rmSync(guardedDir, { recursive: true, force: true });
+    if (fs.existsSync(settingsPath)) fs.rmSync(settingsPath);
+  }
 
   console.log('shell-mcp.test.js: ok');
 }
