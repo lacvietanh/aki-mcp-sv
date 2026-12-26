@@ -70,13 +70,13 @@ Not yet retested for real on claude.ai after this fix (needs Ctrl+C + `npm start
 
 ## Debug round 5 — the real root cause: Tailscale Funnel desync with the control plane, not a code bug
 
-Decisive evidence: every prior test ran `curl` **from the same Mac running `npm start`**. That machine is in the same tailnet, so the OS automatically uses Tailscale's internal resolver (`100.100.100.100`, confirmed via `scutil --dns`) — DNS returns an internal CGNAT-range IP (`100.72.70.62`), and all traffic goes straight through the WireGuard mesh, never touching the real public Funnel infrastructure. Every prior "successful" full round-trip test (`/authorize` → `/token`) took this shortcut — it didn't reflect claude.ai's real path (a client entirely outside the tailnet).
+Decisive evidence: every prior test ran `curl` **from the same Mac running `npm start`**. That machine is in the same tailnet, so the OS automatically uses Tailscale's internal resolver (`100.100.100.100`, confirmed via `scutil --dns`) — DNS returns an internal CGNAT-range IP (`100.64.0.10`), and all traffic goes straight through the WireGuard mesh, never touching the real public Funnel infrastructure. Every prior "successful" full round-trip test (`/authorize` → `/token`) took this shortcut — it didn't reflect claude.ai's real path (a client entirely outside the tailnet).
 
-Resolving the domain via public DNS (`dig @8.8.8.8`) gives a completely different result: the real IPs are `103.84.155.217` / `103.84.155.153` — Tailscale Funnel's public edge routing. `curl --resolve` directly against these IPs (forcing the internal resolver to be bypassed, correctly simulating claude.ai's actual path) returns `SSL_ERROR_SYSCALL` — the TLS handshake dies mid-way, the request never reaches the code. This matches exactly "checking connection... Connection issue" — the very first thing claude.ai does, before OAuth even starts.
+Resolving the domain via public DNS (`dig @8.8.8.8`) gives a completely different result: the real IPs are `203.0.113.11` / `203.0.113.10` — Tailscale Funnel's public edge routing. `curl --resolve` directly against these IPs (forcing the internal resolver to be bypassed, correctly simulating claude.ai's actual path) returns `SSL_ERROR_SYSCALL` — the TLS handshake dies mid-way, the request never reaches the code. This matches exactly "checking connection... Connection issue" — the very first thing claude.ai does, before OAuth even starts.
 
 Cross-referenced with [tailscale/tailscale#19508](https://github.com/tailscale/tailscale/issues/19508) (read 2026-08-07): serve/funnel config can save correctly locally (`tailscale funnel status` reports "on") but **fail to sync to the control plane** — Tailscale's public anycast infrastructure never receives the state, so a real client on the open internet gets dropped at the TLS layer even though everything looks "on" from the host machine. This is exactly the failure class observed — not a bug in `scripts/oauth.js`/`gatekeeper.js`.
 
-Fix applied: re-run `tailscale funnel --bg 9999` (forces the serve-config to re-push to the control plane) — not a code fix. Retested the full `/authorize` → `/token` round trip with `curl --resolve` directly against the public IP `103.84.155.217`: **full 200 OK**, `access_token` issued successfully over the real path.
+Fix applied: re-run `tailscale funnel --bg 9999` (forces the serve-config to re-push to the control plane) — not a code fix. Retested the full `/authorize` → `/token` round trip with `curl --resolve` directly against the public IP `203.0.113.11`: **full 200 OK**, `access_token` issued successfully over the real path.
 
 **Lesson to avoid repeating this**: when debugging an architecture that uses Tailscale Funnel, always test with `curl --resolve <host>:443:<public-IP-from-dig-@8.8.8.8>` instead of a bare `curl https://<host>` — if the test machine is in the same tailnet as the server, internal DNS/routing will completely hide this control-plane desync. Tell-tale sign: `tailscale funnel status` says "on" but a real client on the open internet still can't connect — always suspect desync first, don't jump to an OAuth/code bug.
 
@@ -109,7 +109,7 @@ Retested for real on claude.ai after the round-7 fix (restarted `npm start`, rec
 The round-5 failure came back in normal use: connector had worked, then after the machine ran a while every reconnect died at "Couldn't connect to the server", gatekeeper log stopping at `POST /authorize -> 302` with no `POST /token` — the round-5 signature exactly.
 
 Re-confirmed it is the same control-plane desync, not code:
-- `dig @8.8.8.8 aki-mba16.tailf23d51.ts.net` → public edge `103.84.155.153/.217`; the tailnet resolver returns the internal `100.72.70.62`. Any bare `curl https://<host>` from this Mac takes the internal WireGuard path and gives a **false 200** — always test the real path with `curl --resolve <host>:443:<public-IP>`.
+- `dig @8.8.8.8 myhost.tail0abc1.ts.net` → public edge `203.0.113.10/.11`; the tailnet resolver returns the internal `100.64.0.10`. Any bare `curl https://<host>` from this Mac takes the internal WireGuard path and gives a **false 200** — always test the real path with `curl --resolve <host>:443:<public-IP>`.
 - `curl --resolve` against the public IP returned **exit 35 / http 000** (TLS handshake dies mid-way) while the internal path was 200 — desync confirmed.
 
 **What differs from round 5:** the round-5 fix (`tailscale funnel --bg 9999` to re-push) did **not** clear it this time — polled the public edge for 30s, still `000`. The reliable fix was the full reset cycle:
@@ -133,12 +133,12 @@ This is a **recurring operational failure of Tailscale Funnel on this host**, no
 
 Distinct from rounds 5/8 (full desync — `--resolve` returns `000`/exit 35, TLS dies). Here the public edge answers **200 on both ingress IPs**, yet many users saw intermittent "hostname doesn't resolve or isn't reachable" for ~2 days. The tell is **per-ingress-IP TLS handshake latency**, not a dead edge.
 
-Public DNS (`dig @8.8.8.8 akimba.tailf23d51.ts.net`) round-robins two Funnel ingress IPs — `103.84.155.217` and `103.84.155.153`. Measured `curl --resolve` breakdown against `/.well-known/oauth-authorization-server`:
+Public DNS (`dig @8.8.8.8 myhost.tail0abc1.ts.net`) round-robins two Funnel ingress IPs — `203.0.113.11` and `203.0.113.10`. Measured `curl --resolve` breakdown against `/.well-known/oauth-authorization-server`:
 
 | Ingress IP | TCP connect | TLS handshake | total | ICMP RTT |
 |---|---|---|---|---|
-| `103.84.155.217` | 0.068s | **4.4 – 14s** | up to 16.8s | 69ms |
-| `103.84.155.153` | 0.072s | 1.0 – 1.2s | ~1.4s | 74ms |
+| `203.0.113.11` | 0.068s | **4.4 – 14s** | up to 16.8s | 69ms |
+| `203.0.113.10` | 0.072s | 1.0 – 1.2s | ~1.4s | 74ms |
 
 TCP connect and ICMP RTT are **identical** to both IPs, and the local gatekeeper answers `<1ms` (tailnet-internal path 0.027s) — so the Mac and the code are healthy. The whole delta lives in the TLS handshake, which Funnel relays from the ingress node over DERP to this Mac's tailscaled (it holds the cert). Same Mac terminates TLS for both IPs, so `.217` being 4–14× slower means the **relay path from that specific ingress node is degraded**, entirely Tailscale-side. Clients round-robin onto the bad IP ~50% of the time → intermittent drops for everyone.
 

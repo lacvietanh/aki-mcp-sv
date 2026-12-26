@@ -9,7 +9,7 @@ OpenAI requires **Developer mode** before you can create custom MCP apps ([docs]
 3. **Icon** (optional). Press **Download icon** in the panel's ChatGPT tab (it serves `/favicon/icon-48.png`, so it works for a global install and for `npx`) or use any image.
 4. **Name**: `AkiMCP` (AIObox's connect macro recognizes its connector by this name).
 5. **Description**: your choice (e.g. `Local file and shell access via MCP`).
-6. **Connection → Server URL**: paste the **MCP URL** from the panel (e.g. `https://aki-mba16.tailf23d51.ts.net/mcp`).
+6. **Connection → Server URL**: paste the **MCP URL** from the panel (e.g. `https://myhost.tail0abc1.ts.net/mcp`).
 7. Tick **I understand and want to continue**, then **Create**.
 8. On connect, the browser opens the auth page. Enter the **Passphrase** shown in the panel.
 

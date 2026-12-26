@@ -191,7 +191,7 @@ const shapes = [
   ['a URL password that holds an @', `postgres://u:${'ab'}@${password}@db.local/app`, `postgres://u:${hidden}@db.local/app`],
   ...[
     ['npm', `npm_${chars(36)}`], ['Stripe secret', `sk_live_${chars(24)}`], ['Stripe restricted', `rk_live_${chars(24)}`], ['GitLab', `glpat-${chars(20)}`],
-    ['Hugging Face', `hf_${chars(34)}`], ['Stripe webhook', `whsec_${chars(32)}`], ['Tailscale auth', `tskey-auth-kAb1CNTRL-${chars(32)}`], ['Tailscale API', `tskey-api-kAb1CNTRL-${chars(32)}`],
+    ['Hugging Face', `hf_${chars(34)}`], ['Stripe webhook', `whsec_${chars(32)}`], ['Tailscale auth', 'tskey-auth-' + 'kAb1CNTRL-' + chars(32)], ['Tailscale API', 'tskey-api-' + 'kAb1CNTRL-' + chars(32)],
   ].map(([owner, key]) => [`a ${owner} key`, `use ${key} now`, `use ${hidden} now`]),
 ];
 for (const [what, text, expected] of shapes) {
