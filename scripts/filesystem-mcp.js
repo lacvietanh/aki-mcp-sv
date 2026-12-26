@@ -103,6 +103,21 @@ async function writeFileAtomic(filePath, content) {
   }
 }
 
+const foldCase = (p) => p.normalize('NFC').toLowerCase();
+
+// The system's rename replaces an existing file without a word. On a disk that ignores case, a file asked to change only the case of its name finds itself at the destination.
+async function freeDestination(realSource, realDest, destination) {
+  const taken = await fs.lstat(realDest, { bigint: true }).catch((e) => {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  });
+  if (!taken) return realDest;
+  const source = await fs.lstat(realSource, { bigint: true });
+  const respelled = path.join(path.dirname(realDest), path.basename(destination));
+  if (taken.dev === source.dev && taken.ino === source.ino && respelled !== realSource && foldCase(respelled) === foldCase(realSource)) return respelled;
+  throw new Error(`${destination} already exists; nothing was moved. Move it away first, or choose another name.`);
+}
+
 async function applyFileEdits(filePath, edits, dryRun) {
   const original = normalizeLineEndings(await fs.readFile(filePath, 'utf-8'));
   let content = original;
@@ -256,7 +271,7 @@ export function register(server) {
       try {
         const realSource = await resolveRealWritable(source);
         const realDest = await resolveRealWritable(destination);
-        await fs.rename(realSource, realDest);
+        await fs.rename(realSource, await freeDestination(realSource, realDest, destination));
         return ok(`moved ${source} to ${destination}`);
       } catch (e) {
         return fail(e);

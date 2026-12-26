@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import './setup.js';
+import { home, dataDir } from './setup.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +8,6 @@ import { resolveUnderRoot, resolveRealUnderRoot, resolveRealWritable, resolveRea
 import { USER_DIR } from '../scripts/userdata.js';
 
 async function run() {
-  const home = os.homedir();
   const homeInRoots = getRoots().some((root) => containedIn(home, root));
   assert.ok(homeInRoots, 'the home directory is inside the default roots');
 
@@ -56,8 +55,9 @@ async function run() {
   );
 
   // refuseCredentialArgs blocks instance.json directly, through a symlink, and inside --flag=path, while resolveRealUnderRoot leaves instance.json open for redacted reads.
-  fs.mkdirSync(USER_DIR, { recursive: true });
-  const lockFile = path.join(USER_DIR, 'instance.json');
+  assert.equal(USER_DIR, dataDir);
+  fs.mkdirSync(dataDir, { recursive: true });
+  const lockFile = path.join(dataDir, 'instance.json');
   fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, panelPort: 9998, token: '0123456789abcdef0123456789abcdef' }));
   const symDir = fs.mkdtempSync(path.join(home, '.aki-lock-sym-'));
   const symLock = path.join(symDir, 'alias-lock.json');

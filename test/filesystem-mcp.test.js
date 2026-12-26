@@ -18,6 +18,7 @@ process.env.USERPROFILE = home;
 process.env.AKI_MCP_DATA_DIR = path.join(home, '.aki', 'mcpsv');
 const { register } = await import('../scripts/filesystem-mcp.js');
 const { SS_DIR, shapeOf } = await import('../scripts/session-file.js');
+assert.equal(SS_DIR, path.join(home, '.aki', 'mcpsv', 'ss'), 'the ss file written below belongs to this test');
 
 const server = new McpServer({ name: 'fs-test', version: '0' });
 register(server);
@@ -63,4 +64,23 @@ test('edit_file and write_file preserve POSIX file modes', { skip: process.platf
   await call('write_file', { path: secret, content: 'b\n' });
   assert.equal(fs.readFileSync(secret, 'utf8'), 'b\n', 'write_file replaces the content');
   assert.equal(fs.statSync(secret).mode & 0o777, 0o600, 'write_file over a file keeps its mode');
+});
+
+test('move_file never replaces what is already at the destination', async () => {
+  const [from, to] = ['from.txt', 'to.txt'].map((name) => path.join(home, 'work', name));
+  fs.writeFileSync(from, 'new');
+  fs.writeFileSync(to, 'kept');
+  const refused = await client.callTool({ name: 'move_file', arguments: { source: from, destination: to } });
+  assert.deepEqual([refused.isError ?? false, fs.existsSync(from), fs.readFileSync(to, 'utf8')], [true, true, 'kept'], 'refused, and both files are as they were');
+  const free = path.join(home, 'work', 'free.txt');
+  await call('move_file', { source: from, destination: free });
+  assert.deepEqual([fs.existsSync(from), fs.readFileSync(free, 'utf8')], [false, 'new'], 'a free destination takes the file');
+});
+
+fs.writeFileSync(path.join(home, 'work', 'Spelling.txt'), 'kept');
+const ignoresCase = fs.existsSync(path.join(home, 'work', 'spelling.txt'));
+test('move_file changes only the case of a name', { skip: ignoresCase ? false : 'the disk holding the temp folder tells letter case apart' }, async () => {
+  await call('move_file', { source: path.join(home, 'work', 'Spelling.txt'), destination: path.join(home, 'work', 'spelling.txt') });
+  const names = fs.readdirSync(path.join(home, 'work')).filter((name) => /^spelling/i.test(name));
+  assert.deepEqual([names, fs.readFileSync(path.join(home, 'work', 'spelling.txt'), 'utf8')], [['spelling.txt'], 'kept']);
 });

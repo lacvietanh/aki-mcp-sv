@@ -198,14 +198,28 @@ function readCredentialSecrets({ excludeTempTokens = false } = {}) {
 }
 // A secret akimcp does not own (a project's .env, a pasted token) has no file to read it from, so it is known by its shape (docs/feat/security.md).
 const SECRET_WORD = 'TOKEN|SECRET|KEY|APIKEY|PASSWORD|PASSWD|PASS|PWD|PASSPHRASE|CREDENTIAL|AUTH|SID|COOKIE|PRIVATE|DSN';
+// What cannot be a secret: a stand-in; after NAME= also a boolean, null, a short number.
+const STAND_IN = '(?:\\.{3}|…|<[A-Za-z][A-Za-z _-]{0,40}>|%s|\\{[A-Za-z_.]{0,40}\\d{0,3}(?::[-+#<>^.?0-9A-Za-z]{1,6})?\\})';
+const PLAIN = '(?:true|false|null|\\d{1,5})';
+// Inside a JSON string a break is the two characters \n, \r or \t, and a secret may start right after one.
+const AFTER_BREAK = '(?<=\\\\[nrt])';
+const ESCAPED = '\\\\{1,8}[nrt"\']';
+// A password may hold a backslash and an n itself, so an unquoted value ends at a break only where a new line, a comment or the end of the string shows after it.
+const VALUE_END = '\\\\{1,8}(?:["\']|[nrt](?=(?:\\\\{1,8}[nrt]){0,20}(?:(?:# ?)?(?:export )?[A-Z0-9_]{1,200}=|#\\s|\\s|\\\\{0,8}["\']|$)))';
+const PLACEHOLDER_ONLY = `(?:${STAND_IN}[\`),;.:\\]]{0,2}(?:${ESCAPED}|(?![^\\s"']))|${PLAIN}[\`),;.:\\]]{0,2}(?:${VALUE_END}|(?![^\\s"'])))`;
+// A quote that closes the string a URL stands in, and a character of its user:password part, where people leave #, ? and quotes unescaped.
+const STRING_END = '["\'`](?=[,:;)\\]}>])';
+const USERINFO = `(?:[^\\s/:@"'\`?]|(?!${STRING_END})["'\`]|\\?(?![\\w.-]{0,40}=))`;
+// The quote after `NAME=` closes the one before NAME, `^NAME`, `\nNAME` or `export NAME`: a string in code that ends there, no value. Any wider, and the end of an earlier value counts as that quote: A="1" NAME="+value".
+const CLOSING_QUOTE = '(?<=(?<open>\\\\*["\'`])(?:\\\\+[nrt])*(?:\\^|export )?[A-Z0-9_]+=)\\k<open>(?=[\\s,;:)\\]}+.|`]|$)';
 const SECRET_SHAPES = [
-  // NAME=value as .env and shell write it; a $reference stays visible, so a script that reads the secret stays editable.
-  [new RegExp(`\\b((?:[A-Z0-9]+_)*(?:${SECRET_WORD})S?(?:_[A-Z0-9]+)*=)(?!["']?\\$)("[^"\\n]+"|'[^'\\n]+'|[^\\s"']+)`, 'g'), '$1[redacted]'],
-  [/(?<![\w-])\d{8,10}:[A-Za-z0-9_-]{35}(?![\w-])/g, '[redacted]'], // Telegram bot
-  [/(?<![\w-])(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abposr]-[A-Za-z0-9-]{10,}|PMAK-[A-Za-z0-9-]{20,}|AIza[A-Za-z0-9_-]{35})/g, '[redacted]'], // OpenAI/Anthropic, GitHub, Slack, Postman, Google
-  [/(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g, '[redacted]'], // AWS access key id
-  [/\b(Bearer\s+)(?!\$)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[redacted]'],
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\$)[^\s@/]+(?=@)/gi, '$1[redacted]'], // scheme://user:password@host
+  // NAME=value as .env and shell write it, also with its quotes escaped inside JSON; a $reference or a value that is only a placeholder stays visible, so a script or a guide that names the secret stays editable. Both length caps below keep a long run of KEY_KEY_… or a.a.a… linear.
+  [new RegExp(`(?:\\b|${AFTER_BREAK})(?=[A-Z0-9_]{3,200}=)((?:[A-Z0-9]*_)*(?:${SECRET_WORD})S?(?:_[A-Z0-9]*)*=)(?!(?:\\\\*["'])?\\$|${PLACEHOLDER_ONLY}|(\\\\*["'])(?:${STAND_IN}|${PLAIN})\\2|${CLOSING_QUOTE})("(?:\\\\.|[^"\\\\\\n])+"|\\\\*"[^"\\n]+"|\\\\*'[^'\\n]+'|(?:(?!${VALUE_END})[^\\s"'])+)`, 'g'), '$1[redacted]'],
+  [new RegExp(String.raw`(?:(?<![\w-])|(?<=bot)|${AFTER_BREAK})\d{8,10}:[A-Za-z0-9_-]{35}(?![\w-])`, 'g'), '[redacted]'], // Telegram bot, also as /bot<token> in a URL
+  [new RegExp(String.raw`(?:(?<![\w-])|${AFTER_BREAK})(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abposr]-[A-Za-z0-9-]{10,}|PMAK-[A-Za-z0-9-]{20,}|AIza[A-Za-z0-9_-]{35}|npm_[A-Za-z0-9]{36,}|[sr]k_live_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{34,}|whsec_[A-Za-z0-9]{32,}|tskey-(?:[A-Za-z0-9]+-){0,2}[A-Za-z0-9]{20,})`, 'g'), '[redacted]'], // OpenAI/Anthropic, GitHub, Slack, Postman, Google, npm, Stripe, GitLab, Hugging Face, Tailscale
+  [new RegExp(String.raw`(?:(?<![A-Za-z0-9])|${AFTER_BREAK})AKIA[0-9A-Z]{16}(?![A-Za-z0-9])`, 'g'), '[redacted]'], // AWS access key id
+  [new RegExp(String.raw`(?:\b|${AFTER_BREAK})(Bearer\s+)(?!\$|YOUR_[A-Z_]+(?![A-Za-z0-9._~+/=-])|resource_metadata=)[A-Za-z0-9._~+/=-]{16,}`, 'gi'), '$1[redacted]'],
+  [new RegExp(String.raw`(\b(?!(?:http|ws)s?:\/\/[^\s/?#:]*:\d{1,5}\?[\w.-]{0,40}=|[a-z][a-z0-9+.-]{0,30}:\/\/(?=[^\s/?#:@]*@)[^\s/?#:]*:\d{1,5}[,?])[a-z][a-z0-9+.-]{0,30}:\/\/(?:${USERINFO}|@)*:)(?!\$|${STAND_IN}@(?!(?:${USERINFO}|:)*@)|\d{1,5}\\{0,8}${STRING_END})(?:(?:${USERINFO}|[:@])+|[^\s@/]+)(?=@)`, 'gi'), '$1[redacted]'], // scheme://user:password@host, up to the last @; host:port in front of a closing quote or, on the web or after user@, a query is no password
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted]'],
 ];
 const redactWith = (secrets, text) => SECRET_SHAPES.reduce((t, [shape, to]) => t.replace(shape, to), secrets.reduce((t, secret) => t.split(secret).join('[redacted]'), text));
