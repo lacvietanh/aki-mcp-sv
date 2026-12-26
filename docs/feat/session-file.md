@@ -1,8 +1,8 @@
 # Session file (ss)
 
-> updated 2026-12-15 · v4.5.0
+> updated 2026-12-26 · v4.7.0
 
-One Markdown file per chat that holds where its work stands, so a successor, another client or the same chat after a compaction resumes without the owner re-explaining. AkiMCP names the file and reports on it; only the chat writes it. Decided in `plan/done/ss-session-file.md` (v1 and v2).
+One Markdown file that holds where a piece of work stands, so a successor, another client or the same chat after a compaction resumes without the owner re-explaining. Each chat opens its own unless the owner hands it an existing one to go on with. AkiMCP names the file and reports on it; only the chat writes it. Decided in `plan/done/ss-session-file.md` (v1 and v2) and `plan/done/ss-long-round.md` (who writes it).
 
 ## Path and name
 
@@ -15,7 +15,7 @@ One Markdown file per chat that holds where its work stands, so a successor, ano
 
 Tool names here use the default prefix `aki__`. A server with another Tool prefix serves the same tools under that prefix; panel section 1 shows yours.
 
-`aki__akidevrule_context` hands out the path and creates nothing (`scripts/session-file.js`). Create the `ss` on (1) the first writing act, (2) the start of any substantive read-only session (root-cause debugging, audit, deep research, `/akithink`), or (3) when the owner asks; skip it only for quick Q&A and simple lookups. No `ss` input mints one; an `ss` input that is an ss path or a council seat file is kept, whether or not the file exists, so a re-call after a compaction or a rule change never starts a second file. One exception: a kept ss under the ss folder that is not created yet and sits in another folder than the project of the call's `workingPath` (not `_`) is re-minted with the same minute and label in that project's folder, so a first call without a path does not leave the chat under `_`. A created file never moves. The line follows the receipt line, outside the receipt hash, and the same values sit in `structuredContent.ss`:
+`aki__akidevrule_context` hands out the path and creates nothing (`scripts/session-file.js`). Create the `ss` on (1) the first writing act, (2) the start of any substantive read-only session (root-cause debugging, audit, deep research, `/akithink`), or (3) when the owner asks; skip it only for quick Q&A and simple lookups. No `ss` input mints one; an `ss` input that is an ss path or a council seat file is kept, whether or not the file exists, so a re-call after a compaction or a rule change never starts a second file, and a path the owner hands to a new chat is kept whichever chat created it. One exception: a kept ss under the ss folder that is not created yet and sits in another folder than the project of the call's `workingPath` (not `_`) is re-minted with the same minute and label in that project's folder, so a first call without a path does not leave the chat under `_`. A created file never moves. The line follows the receipt line, outside the receipt hash, and the same values sit in `structuredContent.ss`:
 
 | State | Line |
 |---|---|
@@ -45,6 +45,7 @@ transcript: none
 ```
 
 - `status`: `active` · `waiting` (`## Now` says on whom) · `handed-off` (`successor` names the next ss) · `done` · `abandoned`.
+- `chat`: a chat that knows neither its URL nor an id writes the time it started or took the file over instead, so two chats of one client can be told apart.
 - `parent`, `successor`, `room`, `plan`, `transcript`: absolute paths or `none`. `transcript` points at the harness's own log; the ss never holds a raw transcript.
 
 Then a fixed body:
@@ -82,9 +83,10 @@ Then a fixed body:
 
 ## One writer, chained handoffs
 
-- A chat writes only its own ss.
-- A successor mints its own ss with `parent: <old ss>`. The old chat sets its own `status: handed-off` and `successor: <new ss>`; when it cannot, the successor sets those two keys once and touches nothing else.
-- Separate handoff files/letters (such as `~/.aki/handoff/`) are retired — do not create them; hand work over solely via the session file chain above, where the successor reads the old ss and chat, takes over its Files list, and notifies related sessions.
+- One chat writes an ss at a time: the one its `chat:` names. No chat writes in another chat's ss, except as below.
+- **Going on with the same work.** A chat the owner hands an ss path to continue keeps that file: it passes the path as `ss`, creates none, sets `chat:` and `transcript:` to itself and `status:` to `active`, opens with a `## Log` line naming both chats, and starts each later `## Log` line with its short name. Any chat changes an existing ss by edits, which fail where another chat has changed the text, or re-reads the file right before it replaces it whole, because a whole write from memory erases what the other chat wrote. A chat that finds another chat in `chat:` stops writing in the file and, when it still has work, mints its own with `parent:`.
+- **Different work, or another chat still writes the old file.** The successor mints its own ss with `parent: <old ss>`. The old chat sets its own `status: handed-off` and `successor: <new ss>`; when it cannot, the successor sets those two keys once and touches nothing else.
+- Separate handoff files/letters (such as `~/.aki/handoff/`) are retired — do not create them; hand work over solely via the session file, in one of the two ways above. The successor reads the old ss and chat, takes over its Files list, and notifies related sessions.
 
 ## Council seats
 
@@ -92,13 +94,13 @@ Inside an `/akiflow` council room the seat file `<room>/<seat>.md` is the seat's
 
 ## Side folder
 
-`<data dir>/ss/<project>/<ss name without .md>/` holds files other chats must read: briefs, openers, letters, copied transcripts. The chat creates it when first needed; AkiMCP never does and ignores it when matching ss paths. Drafts and probes go to the harness scratchpad (`agent.C5`).
+`<data dir>/ss/<project>/<ss name without .md>/` holds files other chats must read: briefs, openers, letters, copied transcripts, and the older part of a long ss: past 35 KB, old `## Log` lines and closed decisions move to `log-<n>.md` there, linked from `## Files`. The chat creates it when first needed; AkiMCP never does and ignores it when matching ss paths. Drafts and probes go to the harness scratchpad (`agent.C5`).
 
 ## What AkiMCP reports
 
 All of these are facts about a file, never orders.
 
-- **On a write**: a `write_file` or `edit_file` of an ss ends with `ss file written: <path> · shape ok`, or `· shape: missing <keys and headings>` naming each missing frontmatter key and heading. Extra factual notes follow only when they apply: `· asked empty` when `## Asked` is present with zero non-empty, non-placeholder entries; `· size: <N.N> KB (> 35 KB — rotate ss)` past 35 KB (4.5.0+), where some web clients cut a file short; and, when `parent:` names a file, `· parent open: <M> item(s) not in this ss` (open bullets under the parent's `## Open` that no bullet of this file names as whole words; ticked, `DONE` (alone or followed by `(`, `:` or a dash, so `Done criteria` stays open), `(none)` and `không có` lines do not count), `· parent missing`, `· parent unreadable` or `· parent is not an ss path`. The parent is read, never written. The write always succeeds (`scripts/filesystem-mcp.js`, `shapeNote` in `scripts/session-file.js`); `shapeFromResult` (`tool-call-log.js`) still reads the `shape ok` / missing count prefix cleanly regardless of trailing notes.
+- **On a write**: a `write_file` or `edit_file` of an ss ends with `ss file written: <path> · shape ok`, or `· shape: missing <keys and headings>` naming each missing frontmatter key and heading. Extra factual notes follow only when they apply: `· asked empty` when `## Asked` is present with zero non-empty, non-placeholder entries; `· size: <N.N> KB (> 35 KB — move old log to the side folder)` past 35 KB (4.5.0+), where some web clients cut a file short; and, when `parent:` names a file, `· parent open: <M> item(s) not in this ss` (open bullets under the parent's `## Open` that no bullet of this file names as whole words; ticked, `DONE` (alone or followed by `(`, `:` or a dash, so `Done criteria` stays open), `(none)` and `không có` lines do not count), `· parent missing`, `· parent unreadable` or `· parent is not an ss path`. The parent is read, never written. The write always succeeds (`scripts/filesystem-mcp.js`, `shapeNote` in `scripts/session-file.js`); `shapeFromResult` (`tool-call-log.js`) still reads the `shape ok` / missing count prefix cleanly regardless of trailing notes.
 - **On an acting call**: acting tools take an optional `ss` beside `receipt`. When the call did not write that file itself, the result ends with `ss: <path> · not created yet` (file missing) or `ss: <path> · last written N min ago` (15 minutes or more behind); an invalid `ss` gets `ss: not an ss path, ignored` (`scripts/rule-gate.js`). A seat file counts as an ss here.
 - **In the call log** (`tool-calls.jsonl`, `scripts/tool-call-log.js`): gated calls carry `ss` (a valid ss or seat file was passed) and `ssAge` (minutes since its last write, `-1` when missing, `null` on any other read error); context calls carry `ssState` (`new`, `kept`, `moved`, `council`, `ignored`, `unavailable`); ss writes carry `ssShape` (`ok` or the count missing). No path is logged.
 

@@ -27,21 +27,8 @@ jobs:
 
       - run: npm test
 
-      - name: Tag matches the manifest and the CHANGELOG
-        run: |
-          test "$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-          grep -q "^## \[$GITHUB_REF_NAME\]" CHANGELOG.md
-
-      - name: Packed tarball starts and reports the tag version
-        run: |
-          mkdir "$RUNNER_TEMP/pack" "$RUNNER_TEMP/consumer" "$RUNNER_TEMP/home"
-          npm pack --silent --pack-destination "$RUNNER_TEMP/pack" > /dev/null
-          cd "$RUNNER_TEMP/consumer"
-          npm init -y > /dev/null
-          npm install --no-audit --no-fund "$RUNNER_TEMP"/pack/*.tgz
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
-            | HOME="$RUNNER_TEMP/home" timeout 30 node node_modules/@akinet/akimcp/bin/akimcp.js --stdio \
-            | head -n 1 | grep -F "\"serverInfo\":{\"name\":\"akimcp\",\"version\":\"$GITHUB_REF_NAME\""
+      - name: Tag matches the manifest and the CHANGELOG, and the packed tarball starts and reports it
+        run: node test/pack.live.js "$GITHUB_REF_NAME"
 
   # No dependency is installed here, so no third-party code runs while the OIDC token exists.
   publish:

@@ -1,9 +1,9 @@
 # Plan: Scoped temporary token for VM workers (`vm-worker`, `noSelfRevoke`)
 
-- **Status:** partially implemented (`noSelfRevoke` implemented; `scope: "vm-worker"` and TTL warning deferred per Q1 decision 2026-12-15; originally recorded 2026-12-13)
+- **Status:** closed 2026-12-26. `noSelfRevoke` shipped in 4.6.0; `scope: "vm-worker"` and the TTL warning are not being done: an AI proposed them on 2026-12-13 and nobody has needed them since. Reopen on a real need.
 - **Scope:** `scripts/oauth.js` (mint options), `scripts/gatekeeper.js` (`DELETE /mcp`), `scripts/system-mcp.js` (`aki__temp_token`), `scripts/panel.js` and `scripts/temp-token-cli.js` (mint form and flag), tests. No AIObox contract change.
 - **Tool names:** written with the default prefix `aki__`; a server with another prefix names them the same way after that prefix.
-- **Related:** [feat/security.md](../feat/security.md) (temporary tokens), [done/named-temp-token-external-api.md](done/named-temp-token-external-api.md), [../../public/guide/mcp-http.md](../../public/guide/mcp-http.md).
+- **Related:** [feat/security.md](../../feat/security.md) (temporary tokens), [named-temp-token-external-api.md](named-temp-token-external-api.md), [../../../public/guide/mcp-http.md](../../../public/guide/mcp-http.md).
 
 ## 1. Problem
 

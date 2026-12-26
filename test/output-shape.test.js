@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import './setup.js';
-import test, { after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 // userdata.js reads AKI_MCP_DATA_DIR at import: spilled files land in a temp dir, never in the owner's ~/.aki.
-process.env.AKI_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'output-shape-test-'));
+const spillRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'output-shape-test-'));
+process.env.AKI_MCP_DATA_DIR = spillRoot;
+process.on('exit', () => fs.rmSync(spillRoot, { recursive: true, force: true }));
 const { cleanOutput, shapeForModel, spillDir, MAX_SHOWN, SHOWN_HEAD, SHOWN_TAIL } = await import('../scripts/output-shape.js');
 
 // Cleaning removes only ANSI codes, CRLF's CR and repeat runs (count kept); no text is dropped.
@@ -58,4 +60,3 @@ for (const part of [emojiShaped[1], emojiShaped.at(-1)]) assert.ok(!/[\uD800-\uD
 // The spill directory keeps only the newest 20 files.
 for (let i = 0; i < 25; i++) shapeForModel(raw + i);
 assert.equal(fs.readdirSync(spillDir()).length, 20);
-after(() => fs.rmSync(process.env.AKI_MCP_DATA_DIR, { recursive: true, force: true }));

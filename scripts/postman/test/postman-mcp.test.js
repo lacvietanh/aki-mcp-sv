@@ -8,7 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 // userdata.js reads AKI_MCP_DATA_DIR at import: an empty temp data dir, so no real daemon.pid/data.json/ownership file of the owner's can leak in.
-process.env.AKI_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'postman-mcp-test-'));
+const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postman-mcp-test-'));
+process.env.AKI_MCP_DATA_DIR = runtimeDir;
+process.on('exit', () => fs.rmSync(runtimeDir, { recursive: true, force: true }));
 const { register, getDaemonStatus } = await import('../postman-mcp.js');
 const { ROUTES } = await import('../../panel.js');
 const { default: daemonPid } = await import('../postman-daemon-pid.cjs');
@@ -60,6 +62,5 @@ assert.equal(idle.running, false);
 assert.equal(idle.pid, null);
 assert.equal(killCount, 1, 'quit when not running must not fake a kill');
 assert.equal(spawnMock.mock.calls.length, 1);
-fs.rmSync(process.env.AKI_MCP_DATA_DIR, { recursive: true, force: true });
 
 console.log('postman-mcp.test.js: ok');

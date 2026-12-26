@@ -1,9 +1,9 @@
 # Plan — Removing Repetitive Gemini MCP Approval Prompts
 
 - **Date:** 2026-12-21
-- **Status:** Implemented & verified
+- **Status:** Done 2026-12-25, released in 4.7.0
 - **Scope:** `aki-mcp-sv` only (Gemini `/devmode` + `/app`). Zero AIObox changes; ChatGPT and Grok deferred.
-- **Paired research:** [`docs/research/gemini-tool-approval-friction.md`](../research/gemini-tool-approval-friction.md)
+- **Paired research:** [`docs/research/gemini-tool-approval-friction.md`](../../research/gemini-tool-approval-friction.md)
 
 ## Goal
 
@@ -31,4 +31,4 @@ Eliminate repetitive per-tool and per-call Gemini approval prompts across both `
 - [x] `node test/tool-surface.test.js` passes unchanged (39 tools).
 - [x] Codex (`gpt-6.3-astra`) read-only diff review completed and all 5 concrete edge-case/copy improvements applied.
 - [x] Full `npm test` suite passes (0 failures).
-- [ ] Live user verification on Gemini: restart running AkiMCP, click **Tool schemas → Sync schema** once in `/devmode`, and run write/shell/devtools calls on `/devmode` and `/app` with 0 confirmation popups.
+- [x] Live user verification on Gemini with 0 confirmation popups. Owner, 2026-12-25, on AkiMCP 4.7.0: "gemini tôi dùng trên điện thoại từ hôm qua tới nay ok rồi không thấy một  bảng hỏi nào" (used on a phone since the day before, not one confirmation card). `/devmode` was not reported separately: it reads the same `tools/list` response, chosen by the same `User-Agent: Google`.

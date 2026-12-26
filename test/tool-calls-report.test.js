@@ -11,6 +11,7 @@ import { report, readEntries } from '../scripts/tool-calls-report.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-calls-report-'));
+process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
 const file = path.join(dir, 'tool-calls.jsonl');
 const now = Date.now();
 const at = (ago) => new Date(now - ago).toISOString();
@@ -53,11 +54,11 @@ assert.deepEqual(mixed.C2_bypass.tools, ['devtools_eval']);
 
 // A dated sidecar (the D9 keep-days layout) is read together with the current file.
 const datedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-calls-report-dated-'));
+process.on('exit', () => fs.rmSync(datedDir, { recursive: true, force: true }));
 const datedFile = path.join(datedDir, 'tool-calls.jsonl');
 fs.writeFileSync(datedFile, '{"ts":"2026-09-01T00:00:00.000Z","tool":"aki__git","ok":true}\n');
 fs.writeFileSync(path.join(datedDir, 'tool-calls-2026-09-01.jsonl'), '{"ts":"2026-09-01T01:00:00.000Z","tool":"aki__sqlite_query","ok":true}\n');
 assert.equal(readEntries(datedFile).length, 2);
-fs.rmSync(datedDir, { recursive: true, force: true });
 
 // The CLI (npm run tool-calls): a file and --days in either order, a clear message and a non-zero exit for no log or a bad --days. HOME points at the temp dir so the owner's AIObox map is never read.
 const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/tool-calls-report.js', import.meta.url)), ...args], { encoding: 'utf8', env: { ...process.env, HOME: dir, USERPROFILE: dir, AKI_MCP_DATA_DIR: dir } });
@@ -78,6 +79,4 @@ for (const bad of [['--days', 'week'], ['--days'], ['--days', '0']]) {
   assert.equal(refused.status, 2, `--days ${bad[1] ?? ''} is refused`);
   assert.match(refused.stderr, /--days takes a number of days/);
 }
-
-fs.rmSync(dir, { recursive: true, force: true });
 console.log('tool-calls-report.test.js: ok');

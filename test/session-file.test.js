@@ -1,13 +1,13 @@
 // session-file.js: the ss path's project key, label, mint, acceptance, age and the header a context call returns (docs/plan/done/ss-session-file.md P1).
-import './setup.js';
+import { dataDir } from './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { USER_DIR, SETTINGS_PATH } from '../scripts/userdata.js';
 import { SS_DIR, projectKey, sanitizeLabel, mintSessionPath, acceptSessionPath, acceptSeatPath, acceptChatFile, shapeOf, shapeNote, shapeFromResult, ssAgeMinutes, staleLine, sessionFor } from '../scripts/session-file.js';
 
+assert.equal(SS_DIR, path.join(dataDir, 'ss'), 'the ss files written below belong to the suite');
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ss-')));
 const at = new Date(2026, 9, 24, 18, 12);
 const cwdKey = (p) => p.replace(/[^A-Za-z0-9._-]/g, '-');
@@ -138,11 +138,12 @@ test('sessionFor mints, keeps, ignores, and reports an unreachable data dir', ()
   assert.match(ignored.line, /^ss: .+ · new \(the ss given was ignored: not an ss path\)$/);
   assert.deepEqual(sessionFor({ ss: seat, workingPath: room }), { path: seat, state: 'kept', line: `ss: ${seat} · kept · not created yet` });
   assert.deepEqual(sessionFor({ workingPath: room, workingRoot: tmp, now: at }), { path: null, state: 'council', line: `ss: none minted · ${room} is a council room; its seat file is this chat's ss` });
-  fs.writeFileSync(SETTINGS_PATH, JSON.stringify({ folders: [tmp] }));
+  const settingsFile = path.join(dataDir, 'setting.json');
+  fs.writeFileSync(settingsFile, JSON.stringify({ folders: [tmp] }));
   try {
-    assert.deepEqual(sessionFor({ ss: fresh.path }), { path: null, state: 'unavailable', line: `ss: unavailable · ${path.resolve(USER_DIR)} is outside the allowed folders; add it under Folders in the panel` });
+    assert.deepEqual(sessionFor({ ss: fresh.path }), { path: null, state: 'unavailable', line: `ss: unavailable · ${dataDir} is outside the allowed folders; add it under Folders in the panel` });
   } finally {
-    fs.rmSync(SETTINGS_PATH, { force: true });
+    fs.rmSync(settingsFile, { force: true });
   }
 });
 
@@ -195,7 +196,7 @@ test('the write-time note adds the size past 35 KB and the parent open items a s
   const head = (parent) => `---\nstatus: active\nparent: ${parent}\n---\n# t\n## Open\n`;
   assert.equal(shapeNote(head('null')), shapeNote(head('null')).split(' · ')[0], 'no parent and a small file: the shape alone');
   const big = shapeNote(`${head('~')}${'x'.repeat(36 * 1024)}`);
-  assert.match(big, / · size: 36\.\d KB \(> 35 KB — rotate ss\)$/);
+  assert.match(big, / · size: 36\.\d KB \(> 35 KB — move old log to the side folder\)$/);
   assert.equal(shapeFromResult(`ss file written: /p · ${big}`), shapeOf(head('~')).length, 'the call log still counts what is missing');
   assert.equal(shapeFromResult('ss file written: /p · shape ok · parent missing'), 'ok');
 

@@ -1,15 +1,14 @@
 // tool-call-log.js: trace fields, the D9 log-settings shape, the basic/detail split, and the day-rotation + keep-days cleanup (docs/plan/done/akimcp-tool-refactor.md § D9).
-import './setup.js';
+import { dataDir } from './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SS_DIR } from '../scripts/session-file.js';
-import { SETTINGS_PATH } from '../scripts/userdata.js';
 
-fs.mkdirSync(path.dirname(SETTINGS_PATH), { recursive: true });
-fs.writeFileSync(SETTINGS_PATH, JSON.stringify({ identity: { name: 'MacMCP' } }));
+fs.mkdirSync(dataDir, { recursive: true });
+fs.writeFileSync(path.join(dataDir, 'setting.json'), JSON.stringify({ identity: { name: 'MacMCP' } }));
 const { traceFields, errorCodeOf, isLoggedTool, normalizeLogSettings, buildLogEntry, appendLogEntry, datedLogFiles, LOG_DEFAULTS } = await import('../scripts/tool-call-log.js');
 const { createToolsServer } = await import('../scripts/tools-server.js');
 
@@ -134,8 +133,9 @@ test('buildLogEntry writes the request headers once per session', () => {
   assert.equal(buildLogEntry(ctx, { level: 'basic' }, seen).headers, undefined);
 });
 
-test('appendLogEntry rotates a not-today current file to a dated sidecar and prunes sidecars older than keep-days', () => {
+test('appendLogEntry rotates a not-today current file to a dated sidecar and prunes sidecars older than keep-days', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-call-log-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'tool-calls.jsonl');
   fs.writeFileSync(file, '{"ts":"2020-01-01T00:00:00.000Z","tool":"aki__git"}\n');
   const yesterday = new Date(Date.now() - 24 * 3600_000);
@@ -151,7 +151,6 @@ test('appendLogEntry rotates a not-today current file to a dated sidecar and pru
   appendLogEntry({ ts: new Date().toISOString(), tool: 'aki__git', ok: true }, { dir, settings: { ...LOG_DEFAULTS } });
   assert.equal(fs.existsSync(old), false, 'a sidecar older than 40 days is deleted');
   assert.deepEqual(datedLogFiles(dir), [yesterdaySidecar], 'only the 50-day sidecar is pruned; yesterday\'s survives');
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('buildLogEntry reads ssShape from the write result line: ok, how many pieces were missing, or nothing', () => {
@@ -161,8 +160,9 @@ test('buildLogEntry reads ssShape from the write result line: ok, how many piece
   assert.equal(shapeOf('wrote /p'), undefined);
 });
 
-test('appendLogEntry rolls the current file over once it passes the MB cap', () => {
+test('appendLogEntry rolls the current file over once it passes the MB cap', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-call-log-cap-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'tool-calls.jsonl');
   const settings = { enabled: true, level: 'basic', days: 40, maxMB: 1 };
   const append = () => appendLogEntry({ ts: new Date().toISOString(), tool: 'aki__git' }, { dir, settings });
@@ -175,5 +175,4 @@ test('appendLogEntry rolls the current file over once it passes the MB cap', () 
   assert.equal(datedLogFiles(dir).length, 1);
   assert.equal(linesOf(file), 1);
   assert.equal(linesOf(datedLogFiles(dir)[0]), 3);
-  fs.rmSync(dir, { recursive: true, force: true });
 });

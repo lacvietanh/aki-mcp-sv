@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { getRoots } from './roots.js';
 
-// The instruction files agent CLIs read beside the code (Claude Code, Codex, Gemini CLI), in the order they are loaded in one folder.
-export const PROJECT_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'GEMINI.md'];
+// Project rules meant for every AI, in load order within one folder. GEMINI.md is for one model line, whose CLIs load it themselves.
+export const PROJECT_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md'];
 const DEFAULT_LIMITS = { maxDepth: 32, maxFileBytes: 1024 * 1024, maxTotalBytes: 4 * 1024 * 1024 };
 const defaultCache = new Map();
 

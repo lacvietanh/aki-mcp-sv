@@ -27,15 +27,15 @@ The Claude Desktop app already does local file access, but ties usage to a devic
 ### When to use & Core Use-Cases
 
 - **At your desk:** a native Terminal/CLI (Claude Code, Antigravity CLI, Cursor) is still the fastest, most fluid option — use that.
-- **Away from your desk (mobile / web / a machine that isn't yours):** use `aki-mcp-sv` via Claude Web, ChatGPT Mobile, Gemini (`/devmode`), or Grok to check on a running job, read logs, clean up temp files, or pull the latest code on your home/office machine.
+- **Away from your desk (mobile / web / a machine that isn't yours):** use `aki-mcp-sv` via Claude Web, ChatGPT Mobile, Gemini, or Grok to check on a running job, read logs, clean up temp files, or pull the latest code on your home/office machine.
 - **On a schedule, with nobody watching:** pair Grok's scheduled prompts with `aki-mcp-sv` for cloud-triggered local execution — see [Autonomous Cloud Automation](#autonomous-cloud-automation-grok--local-mcp).
 
 ## Install & Run
 
 > [!NOTE]
-> **Is this safe to run?** Nothing is installed system-wide outside user directory, no background daemon is created, and no `sudo`/administrator privileges are required. Settings and tokens live safely at `~/.aki/mcpsv/`. The shell tool is whitelist-only (see [Security](#security)). Closing the terminal window stops the server.
+> **Is this safe to run?** AkiMCP itself never runs with `sudo`/administrator rights and creates no background daemon. Installing Node.js, Tailscale or a global npm package may ask for them, and so may Tailscale on Linux, once ([what to do](#if-the-first-run-stops)). Settings and tokens live safely at `~/.aki/mcpsv/`. The shell tool is whitelist-only (see [Security](#security)). Closing the terminal window stops the server.
 
-### 1-Line Global Install (Recommended — Node.js ≥ 22)
+### 1-Line Global Install (Recommended, Node.js 22.13 or newer; of 23.x: 23.4 or newer)
 
 ```bash
 npm install -g @akinet/akimcp
@@ -51,8 +51,19 @@ npx @akinet/akimcp
 - **Local AI apps (Cursor, Claude Code, Codex, Claude app, AGY) — 60 seconds, no tunnel:** connect straight to `http://127.0.0.1:9999/mcp` (or stdio) using Panel Section 1.
 - **Web & mobile AIs (Claude.ai, ChatGPT, Gemini, Grok, Notion) — pick one public address in Panel Section 0:**
   1. **Tailscale Funnel (try free now, no domain):** install Tailscale and sign in; `akimcp` enables Funnel on port `9999` automatically.
-  2. **Managed Stable Address (paid · AIObox Energy):** no domain or Cloudflare account needed — request at [aiobox.app/tunnels](https://aiobox.app/tunnels/) (submitting a request during manual-review beta uses 0 Energy), install `cloudflared`, upload the received `cred.json` and hostname in Panel Section 0, and restart.
+  2. **AIObox Tunnel (paid · AIObox Energy):** no domain or Cloudflare account needed — get your address at [aiobox.app/tunnels](https://aiobox.app/tunnels/), install `cloudflared`, upload the received `cred.json` and hostname in Panel Section 0, and restart.
   3. **Your Own Cloudflare Tunnel (free DIY · best stability):** install `cloudflared`, run `cloudflared tunnel login` → `cloudflared tunnel create akimcp` → `cloudflared tunnel route dns akimcp mcp.yourdomain.com`, then upload `~/.cloudflared/<TunnelID>.json` (Credentials JSON, **not** a Zero Trust Dashboard token) in Panel Section 0.
+
+### If the first run stops
+
+| What you see | What to do |
+|---|---|
+| `EACCES` from `npm install -g` | Node.js sits in a system folder. Run `npx @akinet/akimcp` instead, or install Node.js in your home folder with [nvm](https://github.com/nvm-sh/nvm). |
+| PowerShell: `npm.ps1 cannot be loaded because running scripts is disabled` | Type the same command in Command Prompt. |
+| `akimcp` is not found after the install | Open a new terminal. Still not found: add the folder that `npm prefix -g` prints (on macOS and Linux, its `bin` folder) to your PATH. |
+| Linux: `Access denied` when AkiMCP turns on Funnel | Run `sudo tailscale set --operator=$USER` once, then start AkiMCP again. |
+| macOS: Tailscale is installed, but the `tailscale` command is not found | Tailscale → Settings → CLI integration. The App Store version has no such setting; use the one from [tailscale.com/download](https://tailscale.com/download). |
+| AkiMCP runs on a remote computer and the panel cannot open there | On your own computer run `ssh -L 9998:127.0.0.1:9998 <user>@<remote computer>`, then open the panel link that AkiMCP printed. |
 
 ### From Source (For Contributors)
 
@@ -73,6 +84,8 @@ Running directly from the repo (`npm start`, `node bin/akimcp.js`, or AIObox **L
 
 ## Run
 
+This README writes `npm start`, the command of a clone. With the global install type `akimcp` instead, options included: `npm start -- --port 9000` is `akimcp --port 9000`.
+
 ```bash
 cp .env.example .env   # optional: only if you need PUBLIC_ORIGIN or another non-default var
 npm start
@@ -80,9 +93,9 @@ npm start
 
 Nothing needs preparing beforehand; `npm start` handles it:
 - **OAuth and passphrase state** in `~/.aki/mcpsv/`: generated once and reused on later runs.
-- **Funnel**: checks `tailscale funnel status`; if port `9999` isn't on yet, runs `tailscale funnel --bg 9999` (idempotent: never toggles an already-enabled port).
+- **Funnel**: checks `tailscale funnel status`; if port `9999` isn't on yet, runs `tailscale funnel --bg 9999` (idempotent: never toggles an already-enabled port). Until Funnel is on, AkiMCP prints what Tailscale answered and your next step, and serves this computer only.
 - Prints the **Remote MCP server URL** and **Passphrase** used on the confirmation page when a client connects.
-- Opens the **control panel** at `http://127.0.0.1:9998/?t=<token>`. A step header maps the flow (0 Ingress · 1 Connectors · 2 Install rules · 3 Instructions · 7 Security), then the sections follow it: 0 Ingress (optional; a 3-tab ingress picker: Tailscale Funnel · try free / Managed Stable Address · AIObox / Cloudflare Tunnel · own domain), 1 Connectors, 2 Install akidevrule, 3 Instructions prompt, 4 Tool providers (each provider's tools, whether its app is installed, an on/off switch, Detect again), 5 allowed Folders, 6 shell allowlist (one-click Safe / Balanced / Full presets with Undo, custom delta preservation, and seatbelt deny guards), 7 Security & connection limits (rate limit settings, blocked callers and Release, registered clients with Remove, callers active since start), 8 AIObox (what the desktop app adds to AkiMCP, with a link to aiobox.app; one line when it is already installed; section 1 ends with a short version of it), 9 Logs (call log settings and the security log).
+- Opens the **control panel** at `http://127.0.0.1:9998/?t=<token>`. A step header maps the flow (0 Ingress · 1 Connectors · 2 Install rules · 3 Instructions · 7 Security), then the sections follow it: 0 Ingress (optional; a 3-tab ingress picker: Tailscale Funnel · try free / AIObox Tunnel · paid / Cloudflare Tunnel · own domain), 1 Connectors, 2 Install akidevrule, 3 Instructions prompt, 4 Tool providers (each provider's tools, whether its app is installed, an on/off switch, Detect again), 5 allowed Folders, 6 shell allowlist (one-click Safe / Balanced / Full presets with Undo, custom delta preservation, and a 5-rule command guard with owner-protected folders), 7 Security & connection limits (rate limit settings, blocked callers and Release, registered clients with Remove, callers active since start), 8 AIObox (what the desktop app adds to AkiMCP, with a link to aiobox.app; one line when it is already installed; section 1 ends with a short version of it), 9 Logs (call log settings and the security log).
 
 The default allowed root is your **home directory** (`$HOME`, or `%USERPROFILE%` on Windows): the one folder guaranteed to exist on any machine and to hold the projects you actually want Claude to reach. In plain terms, that means the whole home folder (Desktop, Documents, Downloads, Photos, everything under it), not just the projects you meant to share. Add/remove folders from **panel section 5**: click "+ Add folder…" and type an absolute path (`/Users/you/projects` or `C:\Users\you\projects`). Saving takes effect immediately for file, search and Git tools and for the shell working directory; shell command arguments are not confined to those roots. With no non-empty saved `folders` list, set the fallback base using `MCP_DATA_DIR=/other/path npm start` (or `set MCP_DATA_DIR=D:\work` then `npm start` on Windows cmd). A non-empty saved list takes precedence over `MCP_DATA_DIR`.
 
@@ -111,7 +124,7 @@ claude.ai connects and calls the in-house `aki__*` tool suite (39 tools). Tools 
 - **DevTools & CDP**: `aki__devtools_targets`, `aki__devtools_eval`, `aki__devtools_screenshot`
 - **OS Native Integration & Temp Tokens**: `aki__notify_user` (desktop notification banner & chime sound), `aki__clipboard_read`, `aki__clipboard_write` (system clipboard read/write bridge), `aki__temp_token` (list, mint, extend or revoke 4h temporary HTTP tokens with optional names; temp-token callers are scoped to self-list and `revoke_self`)
 - **Localhost & Intranet Fetch**: `aki__local_fetch` (SSRF-protected HTTP client for local backend APIs and LAN services)
-- **Background Tasks**: `aki__task_start`, `aki__task_manage` (detached background execution, process-group teardown, direct log streaming & tailing)
+- **Background Tasks**: `aki__task_start`, `aki__task_manage` (detached background execution, process-group teardown, direct log streaming & tailing; a task still running after a day is named to the next chat that acts)
 - **Filesystem**: `aki__read_text_file`, `aki__write_file`, `aki__edit_file`, `aki__create_directory`, `aki__move_file`, `aki__get_file_info`, `aki__list_allowed_directories`
 - **Search & Execution**: `aki__find_path`, `aki__search_content`, `aki__run_cmd`
 - **Dev Servers & Ports**: `aki__port_status`, `aki__kill_port`
@@ -139,7 +152,7 @@ Both ride the same MCP URL and passphrase flow — no separate transport or auth
 
 **Grok — verified, production-ready:** **self-registers** via the `/register` DCR path like ChatGPT — paste only the MCP URL, no Client ID. Its real `redirect_uri` `https://grok.com/connectors-oauth-exchange-code/` was observed live 2026-08-09 and is a built-in callback (`scripts/oauth-callbacks.js`). Verified working end to end (`authorize → token` 200). If a future Grok change moves that callback, the refused address shows in the panel's [Other AI (sign-in)](#connecting-from-any-other-ai-sign-in) tab, where one click adds it.
 
-**Gemini — verified via Developer Mode (`/devmode`)** (for Google AI Pro or AI Ultra; a cold load of `/devmode` can redirect to `/app` even on paid accounts — when that happens, open **Settings → Developer Mode** from the bottom-left Gemini sidebar; Free Google accounts omit Developer Mode in Settings, and direct `/devmode` access on Free is unguaranteed/locale-dependent): open `https://gemini.google.com/devmode` (**strictly no trailing slash** — `/devmode/` returns HTTP 404; `/u/<n>/devmode` also works), click **Choose an app** → **Create new**, paste the MCP URL and click **Next**, tick the risk acknowledgment checkbox and click **Connect**, click **Agree and continue** on the Google Account Linking notice (`myaccount.google.com`), enter the **Passphrase** on AkiMCP's confirmation page and click **Approve**, then set the name to the panel's **Display name** (`AkiMCP` by default) in **Save your custom app** and click **Connect** (or **Save**). Gemini **self-registers** via the `/register` DCR path (PKCE, no Client ID or Secret to paste), its callback on Google's shared sign-in relay `oauth-redirect*.googleusercontent.com` is built into `scripts/oauth-callbacks.js`, and it refreshes on its own after **Roll token** (after **Roll & sign out all clients**, open the **Authentication** tab in `/devmode` and click **Disconnect account** / **Use a different account**, or **Reconnect**). All enabled `aki__*` tools (`aki__` by default; 39 in the full surface, 37 enabled by default) load in the **Tool schemas** tab; AkiMCP marks tools non-destructive per response for Gemini (`User-Agent: Google`) so tool calls run directly without repetitive confirmation cards across `/devmode` and `/app`, while every server-side guard (OAuth, allowed folders, shell allowlist, rule receipts) stays enforced (after upgrading from 4.6.x or earlier, click **Tool schemas → Sync schema** once in `/devmode`).
+**Gemini — custom app on the Connectors page** (checked on paid Google accounts, not on free ones; an account that still shows **Settings → Developer Mode** adds the app there with **Choose an app** → **Create new** and after an upgrade clicks **Tool schemas → Sync schema**): open `https://gemini.google.com/customize/connectors`, click **Create custom app**, paste the MCP URL into **MCP Server URL** under **Connect to an MCP server** (leave Client ID and Client secret empty), click **Next**, follow Gemini's prompts, enter the **Passphrase** on AkiMCP's confirmation page and click **Approve**; if Gemini asks for a name, use the panel's **Display name** (`AkiMCP` by default), then call it in a chat with `@` and that name. Gemini **self-registers** via the `/register` DCR path (PKCE), its callback on Google's shared sign-in relay `oauth-redirect*.googleusercontent.com` is built into `scripts/oauth-callbacks.js`, and it refreshes on its own after **Roll token** (after **Roll & sign out all clients**, delete the app on the Connectors page and add it again). Gemini syncs the tool list by itself (the app's page shows **Last synced**). All enabled `aki__*` tools (`aki__` by default; 39 in the full surface, 37 enabled by default) appear as actions on that page. AkiMCP marks every tool read-only for Gemini (`User-Agent: Google`), so Gemini lists them all under **Read only**, and in our test a command and file writes ran with no approval card even with every action set to **Always ask**: do not rely on that setting. Every server-side guard (OAuth, allowed folders, shell allowlist, rule receipts) stays enforced, and Gemini may still ask before a very sensitive act such as submitting a web form.
 
 ## Connecting from Notion AI
 
@@ -282,10 +295,10 @@ Grok's scheduled prompts turn your machine into a headless "personal remote AI n
 
 ## Requirements
 
-- Node.js 22, on Windows, Linux, or macOS.
+- Node.js 22.13 or newer (of 23.x: 23.4 or newer), on Windows, Linux, or macOS.
 - **Windows only:** install [Git for Windows](https://git-scm.com/download/win) with its default options, nothing else to set up. The shell/search tools start Unix binaries (`ls cat grep head tail wc file stat ps df du whoami uname`) that ship in Git's `usr\bin`; akimcp finds that folder from `git` and adds it to its own `PATH` at start. `npm` and `npx` run through Node directly, since their `.cmd` shims cannot be started without a shell. Same category of prerequisite as Tailscale below, not a code dependency.
 - Tailscale (one-time setup):
-  1. [Install Tailscale](https://tailscale.com/download) and sign in (on macOS, the app or `brew install tailscale` both work as long as `tailscale` is on PATH)
+  1. [Install Tailscale](https://tailscale.com/download) and sign in (on macOS, the app or `brew install tailscale` both work as long as `tailscale` is on PATH: [how](#if-the-first-run-stops))
   2. Enable [Funnel](https://tailscale.com/docs/features/tailscale-funnel) for your tailnet: free on every plan, a one-time toggle via the `login.tailscale.com/f/funnel` link `npm start` prints if it isn't on yet
 
 After that, `npm start` enables Funnel on port 9999 automatically every run.
@@ -342,10 +355,10 @@ aki-mcp-sv/
 ├── package.json
 ├── LICENSE
 ├── bin/
-│   └── akimcp.js                 # global CLI entry point (`npm i -g @akinet/akimcp`), imports scripts/start.js
+│   └── akimcp.js                 # entry point of `akimcp` and `npm start`: checks Node.js, then imports scripts/start.js
 ├── scripts/
 │   ├── start.js                 # orchestrates gatekeeper + panel, single process
-│   ├── instance-lock.js          # single-instance lock: a second launch reuses (or replaces an older) running instance
+│   ├── instance-lock.js          # where the running instance answers: a second launch opens its panel, or replaces an older one
 │   ├── open-browser.js           # cross-platform "open default browser" — the one per-OS seam, no external dep
 │   ├── gatekeeper.js             # OAuth-gated reverse proxy, loopback listener
 │   ├── oauth.js                  # minimal authorization server (pre-issued client + RFC 7591 DCR)
@@ -361,6 +374,13 @@ aki-mcp-sv/
 │   ├── stdio.js                  # the same tools server over stdin/stdout (also `akimcp --stdio`), for local apps that start the tools themselves, no token
 │   ├── http.js                   # shared HTTP helpers: readBody / json / serveStatic (+ MIME)
 │   ├── shell-mcp.js              # allowlist-gated shell tool (inspection-first defaults)
+│   ├── command-guard.js          # 5-rule command guard + Safe/Balanced code-loading env guard
+│   ├── protected-places.js       # 8-row disk precedence table for protected-folder delete checks
+│   ├── command-text.js           # what a command starts and deletes: shell text, scripts, base64, ssh and package.json scripts
+│   ├── shell-text.js             # which programs a shell text starts, in which folders and with which values
+│   ├── code-calls.js             # the deletes and program starts in JavaScript, Python, AppleScript and awk text
+│   ├── code-values.js            # the values a name or an expression in such a text can have
+│   ├── command-forms.js          # how Windows writes a path, a command string and an environment name, for the command guard
 │   ├── output-shape.js           # trims run_cmd output for the model, saves the full text under ~/.aki/mcpsv/out/
 │   ├── agy-mcp.js                # register() module for the agy CLI (mounted by tools-server.js)
 │   ├── kiro-mcp.js               # Kiro arm: kiro_read (read-only) tool, sonnet-4.5 locked, needs kiro-cli on PATH
@@ -420,11 +440,11 @@ Copy `.env.example` to `.env` and uncomment what you need — `start.js` loads i
 
 Tailscale Funnel is the zero-config path: it needs no domain and `npm start` sets it up by itself. **A Cloudflare tunnel is the recommended ingress** once you have a domain or a tunnel file: it holds a steadier connection, carries more bandwidth and answers from a far larger global network. See [Recommended ingress](#recommended-ingress-cloudflare-tunnel-or-your-own-edge) below.
 
-`npm start` enables Funnel automatically when needed (see above), no manual step. Funnel is state stored in `tailscaled` (survives reboots), independent of `npm start`'s own lifecycle; disable it entirely with `tailscale funnel 9999 off`.
+`npm start` enables Funnel automatically when needed (see above), no manual step. Funnel is state stored in `tailscaled` (survives reboots), independent of `npm start`'s own lifecycle; disable it entirely with `tailscale funnel --https=443 off`.
 
 **Know before enabling Funnel:**
 - Free on every Tailscale plan, but the tailnet needs a one-time opt-in first (the `login.tailscale.com/f/funnel?node=...` link `tailscale funnel --bg` prints if it's missing).
-- Only 3 ports are fundeable: `443`, `8443`, `10000`; you can't expose an arbitrary port.
+- Only 3 ports are fundeable: `443`, `8443`, `10000`; you can't expose an arbitrary port. `akimcp` takes `443`, in place of what Funnel serves there. To keep that, run `tailscale funnel --bg --https=8443 9999` before you start `akimcp`: it finds this Funnel and uses `https://<host>:8443`.
 - Bandwidth is limited; Tailscale doesn't publish an exact number.
 - Don't toggle Funnel on/off repeatedly: re-issuing the certificate too often can hit Let's Encrypt's rate limit (~34h lockout). `start.js` avoids this by checking `Web[].Handlers[].Proxy` for port 9999 in `tailscale funnel status --json` before deciding Funnel is off (not the `AllowFunnel` key, which reflects the public port 443, not 9999).
 
@@ -439,13 +459,15 @@ If that returns `SSL_ERROR_SYSCALL`/timeout despite `tailscale funnel status` sa
 
 ### Recommended ingress: Cloudflare tunnel or your own edge
 
-The Funnel edge can drop individual requests in some regions and desync from Tailscale's control plane (see the diagnosis above), and Tailscale caps Funnel's bandwidth. A Cloudflare tunnel avoids both and serves from Cloudflare's global network, so it is the owner's recommended ingress; the difference in drop rate has not been measured in this repo. Both options below replace the Tailscale edge entirely; the OAuth server and tool suite are unchanged. Precedence when more than one is set: `--tunnel` > `PUBLIC_ORIGIN` > saved panel config (section 0 → "Owned public origin") > Tailscale Funnel. Full rationale: `docs/plan/done/cloudflare-tunnel-ingress.md`.
+The Funnel edge can drop individual requests in some regions and desync from Tailscale's control plane (see the diagnosis above), and Tailscale caps Funnel's bandwidth. A Cloudflare tunnel avoids both and serves from Cloudflare's global network, so it is the owner's recommended ingress; the difference in drop rate has not been measured in this repo. Both options below replace the Tailscale edge entirely; the OAuth server and tool suite are unchanged. Precedence when more than one is set: `--tunnel` > `PUBLIC_ORIGIN` > saved panel config (section 0 → "Cloudflare Tunnel · own domain") > Tailscale Funnel. Full rationale: `docs/plan/done/cloudflare-tunnel-ingress.md`.
 
 **Bring your own edge (`PUBLIC_ORIGIN`):** point an env var at a stable public HTTPS origin you run and terminate yourself, and `npm start` skips Tailscale entirely, serving at that origin:
 
 ```bash
 PUBLIC_ORIGIN=https://your-host npm start
 ```
+
+On every system, Windows included, you can put the line `PUBLIC_ORIGIN=https://your-host` in a file named `.env` in the folder you start AkiMCP from instead.
 
 **Cloudflare named tunnel (`--tunnel`):** the server launches a Cloudflare named tunnel for you, reading `TunnelID` from a cloudflared credentials JSON and running `cloudflared tunnel run` forwarding to `127.0.0.1:9999`:
 
@@ -463,7 +485,7 @@ npm start -- --tunnel <the-json-they-sent> --origin https://the-subdomain-they-g
 
 To get a subdomain under a host's domain, arrange it with them directly; there is no self-serve signup.
 
-**From the panel (no CLI flags):** open the control panel → section 0 → "Owned public origin" tab → upload your cloudflared credentials JSON and the hostname you routed it to → Save. Takes effect on the next `npm start` (restart required, not a live switch); a "Use Tailscale Funnel instead" button reverts it.
+**From the panel (no CLI flags):** open the control panel → section 0 → "Cloudflare Tunnel · own domain" tab → upload your cloudflared credentials JSON and the hostname you routed it to → Save. Takes effect on the next `npm start` (restart required, not a live switch); a "Use Tailscale Funnel instead" button reverts it.
 
 When a custom ingress is active, the panel's section 0 skips the Tailscale checks and instead shows the active ingress and the serving origin — so the absent Tailscale UI is expected, not a fault.
 
@@ -480,7 +502,7 @@ Use `aki__find_path` to locate a file or directory — it scans the whole tree i
 - **Temporary tokens** (4 hours, optional unique name, +30 min per extension up to 7 days, max 64 live, kept across restarts in `temp-tokens.json`) for [any HTTP chat](#connecting-from-any-http-chat): managed from the panel, the local CLI (`akimcp temp-token`) or `aki__temp_token` (where temp-token callers are isolated to self-list and `revoke_self`, and `aki__local_fetch` blocks the control panel port and `x-panel-token`). Each one is revoked by its own chat with `DELETE /mcp` or `op="revoke_self"`, by **Revoke** in the panel or by expiry, without touching the shared token; a restart does not end it. *Roll & sign out all clients* revokes them too.
 - **Loopback is not trusted**: the server binds `127.0.0.1` only and still requires the token, so a web page in your browser cannot drive it. The panel binds `127.0.0.1` too and needs its own per-start token.
 - **Wrong credentials get blocked**: default 5 in 60 seconds, then 15 minutes of `429`. Valid tokens are never counted or blocked. Panel section 7 edits every number, lists blocked callers and releases them, and shows every registered client (Delete for one that never got a token; Revoke & roll or Remove only for the rest) and who used the token since the last restart, with a filter, sortable columns and Refresh on each table; section 9 shows the security log (`security.log` in the data dir, rotated at 1 MB).
-- **Folder scope, shell presets, and seatbelt deny layer:** file, search and Git tools and shell working directories are confined to listed folders (default home plus `~/.aki` and `~/.claude`). Panel section 6 offers three starting presets — **Safe** (read-only inspection default), **Balanced** (local file ops, `git add/commit/fetch`, GET-only `curl`, `sed` without `-i`, and script-path-only `node`/`python3`/`pytest`), and **Full** (all normal dev/ops tools and bare interpreters; a malicious model is not contained) — preserving hand-added custom commands as deltas with one-click Undo. Across all presets, `env VAR=val …` re-checks the real target binary and a tokenized `argv` seatbelt refuses irreversible commands (`rm -rf /` or `~`, `chmod/chown -R` on system dirs, raw disk formatting, `shutdown`/`killall`, `sudo`/`su`/`doas`, `git push --force` / `reset --hard` / `clean -fdx` / `-c`, `npm publish`, `gh release delete`). It is a seatbelt, not a sandbox: it checks tokenized `argv` only and cannot see inside `python3 -c`, `node -e`, `osascript`, `make`, or a script the model just wrote — which is why inline code-execution primitives stay absent from Safe and Balanced. Ordinary path arguments are not confined to section 5 folders, while credential-file arguments are refused.
+- **Folder scope, shell presets, and command guard:** file, search and Git tools and shell working directories are confined to listed folders (default home plus `~/.aki` and `~/.claude`). Panel section 6 offers three starting presets — **Safe** (read-only inspection default), **Balanced** (local file ops, `git add/commit/fetch`, GET-only `curl`, `sed` without `-i`, and script-path-only `node`/`python3`/`pytest`), and **Full** (all normal dev/ops tools and bare interpreters; a malicious model is not contained) — preserving hand-added custom commands as deltas with one-click Undo. Across all presets, `env VAR=val …` re-checks the real target binary (and Safe/Balanced refuse code-loading env variables such as `PATH`, `GIT_SSH_COMMAND`, `LD_*`/`DYLD_*`, or `NODE_OPTIONS=--import`), and AkiMCP's built-in **command guard** (`scripts/command-guard.js`, 5 toggleable rules + custom protected folders in panel section 6, needing no AI client installed) refuses irreversible commands and deletes of drives, home, allowed folders, repositories, or owner-listed folders — including when the delete sits inside inline JS/Python/AppleScript/shell, base64 or hex text, `ssh`, `package.json` scripts, or a referenced script file; folders with unsaved Git changes are protected from typed commands and inline code only. It is a guardrail, not an OS sandbox; see [`docs/feat/security.md`](docs/feat/security.md) for the 8-row folder table and accepted limits. With AkiDevRule installed, a chat's first test, installer or deleting script waits until the chat has been sent `RULE-test.md`. Ordinary non-delete path arguments are not confined to section 5 folders, while credential-file arguments are refused.
 - **Secrets** (`passphrase.txt`, `tokens.json`, `temp-tokens.json`, `oauth-client.json`, `oauth-dcr-clients.json`) live in `~/.aki/mcpsv/`, mode 0600, never in the repo.
 
 ### How this differs from Desktop Commander

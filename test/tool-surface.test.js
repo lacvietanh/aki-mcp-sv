@@ -11,6 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
 // A temp data dir so the owner's setting.json (agy.allowedModes, providers) never shapes the measured surface, and setEnabled below never writes the real one.
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tool-surface-test-')));
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 fs.mkdirSync(path.join(tmp, 'data'));
 fs.writeFileSync(path.join(tmp, 'data', 'setting.json'), JSON.stringify({ folders: [tmp] }));
 process.env.AKI_MCP_DATA_DIR = path.join(tmp, 'data');
@@ -38,9 +39,10 @@ const RAISES = [
   { date: '2026-10-25', why: 'ss v2: SS_STEP points at the docs/feat/session-file.md shape (frontmatter + headings) and the one-writer handoff with parent/successor (docs/plan/ss-session-file.md v2 D3, D9); 36717 before, 37110 after', chars: 393 },
   { date: '2026-11-02', why: 'ss: SS_STEP points at the session-file doc by URL and names the successor exception (docs/feat/session-file.md § One writer, chained handoffs); 37304 before, 37428 after', chars: 124 },
   { date: '2026-12-15', why: 'ss: require ss for substantive read-only sessions and verbatim ## Asked (docs/plan/done/ss-for-substantive-readonly-sessions.md P1.1); 37883 before, 38008 after', chars: 125 },
+  { date: '2026-12-26', why: 'ss: a chat the owner hands an ss path keeps that file, one writer at a time (docs/plan/done/ss-long-round.md); 38008 before, 38385 after', chars: 377 },
 ];
 const BUDGET_CHARS = Math.round(BASELINE_CHARS * 1.1) + RAISES.reduce((sum, r) => sum + r.chars, 0);
-// Measured 2026-12-15 on the full surface (39 tools): 38008 chars, 39 under the budget.
+// Measured 2026-12-26 on the full surface (39 tools): 38385 chars, 39 under the budget.
 
 const server = createToolsServer();
 const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -171,5 +173,4 @@ assert.equal((await ROUTES['POST /api/providers']({ redetect: true })).length, p
 assert.deepEqual(await servedNames(), beforeBlind);
 
 await client.close();
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('tool-surface.test.js: ok');

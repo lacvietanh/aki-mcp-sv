@@ -1,6 +1,6 @@
 # Check-update — version-check for aki-mcp-sv and akidevrule
 
-> updated 2026-10-25 · v3.1.0
+> updated 2026-12-26 · v4.7.0
 
 "Checkupdate" covers **two independent version checks bundled into one pipeline**: this repo's own package (`@akinet/akimcp`, compared against `package.json` on GitHub) and the akidevrule rule corpus (compared against its `CHANGELOG.md` on GitHub). Both live in `checkForUpdate()` (`scripts/update-check.js`) and both are shown from the same `updateInfo` object — `{ mcp, rule }` — in the web panel and the Postman panel.
 
@@ -78,11 +78,22 @@ Green nodes = the one shared classification core (`rule-version-core.cjs`). Oran
 |---|---|---|---|
 | Main process boot (`npm start`) | `checkForUpdate()` — fetches both `mcp.latest` and `rule.latest` from GitHub | **Yes** | `scripts/start.js`, the `checkForUpdate()` call |
 | Web panel "Install / update" click (`POST /api/install-rules`) | `installRules()` then `refreshLocalVersions(ctx.updateInfo)` | No — reuses the `latest` already in `ctx.updateInfo` | `scripts/panel.js`, route `POST /api/install-rules` |
-| Web panel "Pull & restart" click (`POST /api/pull-update`, this repo's own code) | `git pull --ff-only` | No version check at all; banner clears only on the next boot | `scripts/panel.js`, route `POST /api/pull-update` |
+| Web panel "Pull update" click (`POST /api/pull-update`, this repo's own code) | `git pull --ff-only`; the restart is yours, and the answer says how | No version check at all; banner clears only on the next boot | `scripts/panel.js`, route `POST /api/pull-update` |
 | Postman daemon launch (clicking "Launch Postman" in the panel) | `localSnapshot()` for the immediate page injection, then async `refreshFromNetwork()` — fetches, writes `STATUS_PATH`, reassigns `cachedUpdateInfo`, pushes to every attached client | **Yes** — same `fetchLatestRuleVersion()` as boot | `scripts/postman/postman-daemon.cjs` `main()` → `postman-rule-update-check.cjs` |
 | Postman injected page "Install/update" click | `installAkiRule()` then `refreshLocalVersions(cachedUpdateInfo)` | No — same status-file read | `scripts/postman/postman-daemon.cjs`, the `installAkiRule()` caller |
 
 **There is no periodic/interval/cron re-check.** Both network triggers above are one-shot, each per its own process's start (main-process boot, Postman daemon launch) — not on a timer. The `mcp`/`rule` "latest" values are frozen for the lifetime of each process between those triggers; the way to learn about a newer release is either restarting `npm start` or clicking "Launch Postman" again. The install-click rows only re-check **local install state** against the already-known `latest` — never a new GitHub round-trip.
+
+## Moving the running AkiMCP to a new version
+
+A newer `akimcp` launched beside a running older one stops it and takes its port (`scripts/start.js`), so an AI with `task_start` can do the whole update. Do it last: every client's calls fail for the seconds in between.
+
+1. `npm view @akinet/akimcp version` prints the new version `<v>`.
+2. `task_start` with `npm install -g @akinet/akimcp@<v>` (`run_cmd` would cut it off after 10 s) until `task_manage action=status` says `exitCode: 0`; then `node <path of akimcp> --version` prints `<v>`. A fault up to here leaves the old one running.
+3. `task_start` with `node <path of akimcp> --no-browser --port <port in use>`, `taskId` `akimcp-<v, dots written as dashes>` (a task id takes no dot), `cwd` a folder without a `.env`. This task is AkiMCP itself: do not stop it when you clean up, and do not print its log, which holds the panel's key.
+4. Call `akidevrule_context` again for a new receipt. `aiobox op=state` shows `akimcp: <v>`; without AIObox, `ps` shows one `akimcp`.
+
+Sign-ins, tokens and background tasks stay. Calls in flight and the Postman daemon end; its panel button starts it again. Nothing brings AkiMCP back by itself: if it stays away, run step 3 on that computer, or press **Start** on AIObox's AkiMCP page; for the previous version, run step 2 with its number first. A second launch of the same version only opens the panel.
 
 ## Known duplication not covered by this doc
 

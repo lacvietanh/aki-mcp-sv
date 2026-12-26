@@ -1,6 +1,6 @@
 # Provider toolkit — how tools are hosted, hidden and added
 
-> updated 2026-11-22 · v4.2.0 (plan: [`plan/done/provider-toolkit-architecture.md`](../plan/done/provider-toolkit-architecture.md), measurements: [`research/tool-surface-provider-toolkit.md`](../research/tool-surface-provider-toolkit.md))
+> updated 2026-12-26 · v4.7.0 (plan: [`plan/done/provider-toolkit-architecture.md`](../plan/done/provider-toolkit-architecture.md), measurements: [`research/tool-surface-provider-toolkit.md`](../research/tool-surface-provider-toolkit.md))
 
 The tools server is one `McpServer` that hosts every tool module (a provider). This doc is the contract for what each provider declares, how the registry decides what a client sees, the shape a new provider takes, and the test that holds the whole surface in place. Tool names and schemas of the existing 36 tools were not changed by it.
 
@@ -12,7 +12,7 @@ Every tool passes `annotations` in its own `registerTool` call. A gated tool may
 
 - `readOnlyHint: true` only when the tool cannot write by mechanism. "Usually used to read" is not enough. `agy_run` is read-only only while `plan` is its single allowed mode, computed from `setting.json` at registration.
 - Every tool states `readOnlyHint`; a tool that is not read-only also states `destructiveHint`. `openWorldHint: true` when the tool can reach a page or a service off the machine (`git` because `op=tags remote=` runs `ls-remote`), `false` when it only touches the local machine. `idempotentHint` only when certain.
-- Annotations are client UX: ChatGPT asks for confirmation on every tool without `readOnlyHint`. They replace none of the allowlist, roots or SSRF guard.
+- Annotations are client UX: ChatGPT set to "Allow read-only tools" asks for confirmation on tools without `readOnlyHint`, set to "Allow all tools" on none. Gemini has no such setting, so it alone is served other hints, per response (`scripts/streamable-bridge.js` › `shapeToolsListForClient`). They replace none of the allowlist, roots or SSRF guard.
 
 ## Contract 2 — Registry, descriptor, detect
 

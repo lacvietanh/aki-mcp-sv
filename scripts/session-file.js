@@ -204,7 +204,7 @@ export function shapeNote(text) {
   const notes = [missing.length ? `shape: missing ${missing.join(', ')}` : 'shape ok'];
   if (!missing.includes('## Asked') && !hasAskedContent(text)) notes.push('asked empty');
   const bytes = Buffer.byteLength(String(text), 'utf8');
-  if (bytes > SS_SIZE_WARN) notes.push(`size: ${(bytes / 1024).toFixed(1)} KB (> 35 KB — rotate ss)`);
+  if (bytes > SS_SIZE_WARN) notes.push(`size: ${(bytes / 1024).toFixed(1)} KB (> 35 KB — move old log to the side folder)`);
   const parent = parentNote(text);
   if (parent) notes.push(parent);
   return notes.join(' · ');

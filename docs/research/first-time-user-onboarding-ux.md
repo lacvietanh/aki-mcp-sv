@@ -1,5 +1,7 @@
 # First-time user onboarding & ingress UX audit (`@akinet/akimcp` `4.6.0`)
 
+Status: amended 2026-12-26
+
 ## 1. Start time
 
 2026-12-21 (revised same day after owner Q1 business correction and 8-round `/akithink` deep self-run on Q1–Q3).
@@ -25,7 +27,7 @@ Audit `@akinet/akimcp` (`4.6.0`) from the perspective of a brand-new user on a f
 - [x] Audit `README.md` Quickstart vs Web Panel vs `akimcp.top/install/` alignment.
 - [x] Verify historical `local-first-mcp-architecture.md` doctrine and `R-1`–`R-4` / `BR-9 F1`–`F7` contracts.
 - [x] Run 8-round `/akithink` deep analysis to self-decide Q1 (`tab-aiobox` paid funnel), Q2 (`cloudflared` failure resilience), and Q3/Q4 (JSON-only default & release split).
-- [ ] Phase 0 clean-room fresh-machine walkthroughs (Linux + Cloudflare, macOS/Win no-domain, Local IDE) to measure real TTFTC before implementation.
+- Not run: Phase 0 clean-room fresh-machine walkthroughs (Linux + Cloudflare, macOS/Win no-domain, Local IDE) to measure real TTFTC before implementation; its box is in `docs/plan/done/first-time-user-onboarding-ux.md` § Phase 0.
 
 ## 5. Result
 
@@ -82,7 +84,26 @@ All 8 rounds ran across genuinely distinct analytical lenses (1: Business/Goal h
 
 ## 6. Decision
 
-- **Action:** All strategic questions (Q1–Q4) are resolved via 8-round `/akithink` and sequenced into [`docs/plan/first-time-user-onboarding-ux.md`](../plan/first-time-user-onboarding-ux.md) (Phase 0 walkthroughs → Phase 1 high-ROI clarity & funnel unification → Phase 2 Local-only resilience & first-run ergonomics). Zero `aiobox` repo files or runtime contracts are touched by this docs phase; implementation PR for Phase 1 `tab-aiobox` carries a single line-number sync note for `BR-9 F1/F2`.
+- **Action:** All strategic questions (Q1–Q4) are resolved via 8-round `/akithink` and sequenced into [`docs/plan/done/first-time-user-onboarding-ux.md`](../plan/done/first-time-user-onboarding-ux.md) (Phase 0 walkthroughs → Phase 1 high-ROI clarity & funnel unification → Phase 2 Local-only resilience & first-run ergonomics). Zero `aiobox` repo files or runtime contracts are touched by this docs phase; implementation PR for Phase 1 `tab-aiobox` carries a single line-number sync note for `BR-9 F1/F2`.
 - **Cross-references:**
-  - Execution plan: [`docs/plan/first-time-user-onboarding-ux.md`](../plan/first-time-user-onboarding-ux.md)
+  - Execution plan: [`docs/plan/done/first-time-user-onboarding-ux.md`](../plan/done/first-time-user-onboarding-ux.md)
   - Companion web research & plan: `akimcp.top` `docs/research/newcomer-onboarding-and-aiobox-funnel.md` & `docs/plan/newcomer-onboarding-and-aiobox-funnel.md`
+
+## Amendments
+
+- 2026-12-26 · § 4, § 5.3: the fresh-machine walkthroughs are replaced by a trace of the first run, from install to first tool call, through the code of 4.7.0, Tailscale's source and documents, and Node.js's documents. No time-to-first-tool-call was measured, and nobody ran it on a fresh macOS or Windows computer. What the trace found:
+
+| Where a newcomer stops in 4.7.0 | What was done |
+|---|---|
+| The tailnet has not allowed Funnel yet: AkiMCP announces `https://<host>` as live although nothing answers there, and the approval link is lost, because Tailscale prints it on stdout and waits while only stderr was kept | Fixed: the state read again after switching Funnel on decides, and both streams are shown |
+| Tailscale is stopped or signed out: AkiMCP says it is not installed | Fixed: only a missing command counts as not installed; terminal and panel name the next step from one place. The panel gives no step where the next start would not take Funnel (dev mode, `--tunnel`, `PUBLIC_ORIGIN`, a saved tunnel) |
+| Tailscale is installed, but its command is not on the PATH (macOS app, or a terminal opened before the install on Windows) | Fixed: the message says so per system. Rejected: starting the app's own binary by its path, because an isolated test would then reach the real Tailscale of the computer |
+| Funnel serves AkiMCP on public port 8443 or 10000: the address is announced without the port | Fixed: the address comes from the Funnel setting itself, and the Re-sync command keeps that port |
+| The computer was renamed: the Funnel setting saved under the former name counts as on, so Funnel is never switched on for the present name | Fixed: only a setting of the present name counts |
+| Funnel on port 443 serves another program: AkiMCP takes the port over | No change, because a start that switches Funnel on by itself is the documented design and also repairs a setting left by an older port. README says so and names the way to keep both |
+| Node.js older than 22.13.0: a stack trace about `node:sqlite` | Fixed: one sentence that says so and where to get the LTS version; `engines` in `package.json` holds the exact versions |
+| The panel of a remote computer cannot be opened | Fixed: the `ssh -L` command is printed, and in the README |
+| The port is taken; "restart" without how; `PUBLIC_ORIGIN` in a form Windows does not know; a button "Pull & restart" that does not restart | Fixed: texts |
+| `npm install -g` refused (`EACCES`, PowerShell's script policy, PATH) | README § If the first run stops |
+| Funnel is switched on before AkiMCP holds its port | No action: Funnel is a state Tailscale keeps after AkiMCP ends anyway |
+| An app entry made from an `npx` run points into npm's cache, which npm may clear | No action: an assumption nobody has reported |

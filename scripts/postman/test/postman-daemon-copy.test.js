@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Interim guard: regexes over page-script source text, kept until a vm harness can run those functions; each doesNotMatch pins a removed feature whose reason is unrecorded, so none is dropped.
-import '../../../test/setup.js';
+import { dataDir } from '../../../test/setup.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -44,7 +44,7 @@ try {
 }
 
 const dataPaths = require(path.join(mcpRoot, 'postman-data-paths.cjs'));
-assert.equal(dataPaths.AKI_DATA_DIR, process.env.AKI_DATA_DIR || path.join(os.homedir(), '.aki', 'mcpsv'), 'runtime data dir comes from AKI_DATA_DIR or ~/.aki/mcpsv');
+assert.equal(dataPaths.AKI_DATA_DIR, dataDir, 'with no AKI_DATA_DIR the runtime data dir is ~/.aki/mcpsv');
 const indexSrc = readFileSync(path.join(mcpRoot, 'postman-daemon.cjs'), 'utf8');
 assert.match(indexSrc, /require\('\.\/postman-data-paths\.cjs'\)/, 'the daemon takes its runtime paths from the shared module');
 for (const file of ['postman-daemon.cjs', 'postman-mcp.js', 'postman-usage.cjs', 'postman-daemon-pid.cjs', 'postman-data-paths.cjs']) {

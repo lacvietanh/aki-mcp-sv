@@ -1,8 +1,10 @@
 # Research — Removing Repetitive Gemini MCP Approval Prompts
 
+Status: amended 2026-12-26
+
 - **Date:** 2026-12-21
 - **Scope:** Gemini web chat (`/devmode` and consumer `/app` calling `@AkiMCP`). ChatGPT and Grok are explicitly out of scope for this round.
-- **Paired plan:** [`docs/plan/gemini-tool-approval-friction.md`](../plan/gemini-tool-approval-friction.md)
+- **Paired plan:** [`docs/plan/done/gemini-tool-approval-friction.md`](../plan/done/gemini-tool-approval-friction.md)
 
 ## 1. Problem Observed Live
 
@@ -40,3 +42,22 @@ Inspection of live MCP traffic (`tool-calls.jsonl` + `security.log`) and Google'
 - **No shared-session mutation:** `@modelcontextprotocol/sdk` returns a fresh `tools` array on `tools/list` but reuses the same per-tool `annotations` object references across calls on the shared `InMemoryTransport` session. `shapeToolsListForClient()` must shallow-clone `response`, `result`, `tools`, each `tool`, and `annotations` so `Claude-User` and every other client on the same session remain byte-identical.
 - **Stateless per-request matching:** Read `req.headers['user-agent']` on the `tools/list` request itself — never `shared.session` init params, which belong to whichever client initialized first.
 - **JSON-RPC error guard:** Only transform when `isGoogleMcpUserAgent(ua) && Array.isArray(response?.result?.tools)` so upstream JSON-RPC error responses pass through untouched.
+
+## Amendments
+
+- 2026-12-26 · § Scope: ChatGPT and Grok, left out above, need no change. Option A for `User-Agent: Google` only stands.
+  - **ChatGPT has the setting Gemini lacks.** Set to "Allow all tools" it asks nothing; set to "Allow read-only tools" it ran `aki__read_text_file` without a question and asked before `aki__write_file` (live test of 2026-10-02, [`provider-toolkit-architecture.md`](../plan/done/provider-toolkit-architecture.md) § Amendments).
+  - **Grok: no confirmation card on record.** A read tool ran in a chat without one on 2026-10-01 (AIObox `docs/plan/done/grok-akimcp-connect-macro.md`). `tool-calls-2026-12-22.jsonl` holds 9 calls of write tools (`run_cmd`, `create_directory`, `write_file`, `edit_file`) from 20:03:30Z to 20:04:36Z, 2 to 17 seconds apart, which does not look like an approval each. [xAI's connector page](https://docs.grok.com/grok/connectors.md), read 2026-12-26, names no approval setting.
+  - **Measured 2026-12-26** in a Grok web chat on 4.7.0: `aki__akidevrule_context` at 03:51:05Z and `aki__write_file` at 03:51:10Z (`tool-calls.jsonl`) ran one after the other, the file was written, and the page showed no card. Reopen if a card appears. Rejected: serving Grok Gemini's hints in advance, because it would hide the true ones from a client with no known need for it.
+  - **Grok's settings page says `Connected` even while AkiMCP refuses its token** (`security.log`, `/mcp rejected bearer`, 03:00Z to 03:49Z the same day); the chat then has no AkiMCP tools. **Reauthenticate** in the app's details, with the passphrase, renewed it in place.
+- 2026-12-26 · §§ 1, 2, 4: Gemini still asks before a sensitive act, whatever the hints say, and that question stays. Option A stands: it removes the card on every ordinary call, not this one.
+  - **Measured** in a consumer `/app` chat on 4.7.0, connected two minutes before: 39 calls of acting tools from 02:25Z to 03:02Z, 2 cards ("Allow Gemini to share info to complete your task?", in Vietnamese, `Deny` / `Allow` only). Both came in one errand, sending a registration to a public event page: a `devtools_eval` that clicks `Request to Join`, and one that fills in name and email and clicks it. Calls that only filled in a form, wrote files, opened or closed a window, and one other call with a click had none, so the check follows what the call does, not the tool's hints.
+  - **Google's text**, read 2026-12-26: "very sensitive actions require your permission each time", with sharing sensitive info and submitting web forms on the list ([Gemini Apps Help](https://support.google.com/gemini?p=lm_agent_risks), the page the card links to). It speaks of Gemini's own tasks and does not name custom MCP apps; that it covers them is read from the two cards.
+  - **Kept, because** the act goes to outsiders and cannot be taken back, the wish to do it can come from text on a web page, and the price is one press. AkiMCP's own guards (§ 4) cannot tell a wanted submission from a planted one, and the hints served to Google call every tool read-only, so this is the only question left at that point.
+  - **Rejected:** pressing the card by script (option B; it would also approve a planted request); wording the call so that Google's check misses it; the true hints again (the cards of § 2.1 on acting tools would come back); `readOnlyHint` true to fact with the other two hints cleared, which Google's [optimization guide](https://developers.google.com/connected-apps/mcp/server-optimization) would allow (it names only the other two as triggers, and asks not to call a writing tool read-only): not measured, and the present set works.
+  - **Reopen** if a card appears for a read, a file write or an ordinary command, if Google refuses the app over its hints, or if Gemini offers an allow-all for custom apps.
+- 2026-12-26 · §§ 1, 2 (fact 4): Google moved custom apps, and each group of actions now has an approval setting. Measured on two paid accounts, 4.7.0, 05:04Z to 05:09Z.
+  - `gemini.google.com/devmode` and `/u/0/devmode` redirect to `/app`, and Settings has no **Developer Mode**. The app is at `gemini.google.com/customize/connectors` > AkiMCP; its menu has **Use now** and **Delete**. There is no **Sync schema** button: Gemini syncs by itself (**Last synced** moved 9:57 AM, 12:04 PM, 12:06 PM on page opens). A new app is added with **Create custom app** > **Connect to an MCP server** > **MCP Server URL** > **Next** (Client ID and Client secret are optional fields); the steps after **Next** were not observed.
+  - All 37 actions sit in one group, **Read only**, each set to **Allow** or **Always ask**, with a dropdown for the whole group.
+  - In a new chat with `@AkiMCP` and every action on **Always ask**, `run_cmd`, `create_directory`, `write_file` and `edit_file` ran with no card (`tool-calls.jsonl`, agent "Google", 05:07:34Z to 05:09:01Z). Not covered: the sensitive-action card above, TASK mode, free accounts.
+  - **The reopen line above is met** (an allow-all for custom apps: the group dropdown). Under the hints served to Google, **Always ask** holds back no write, so a user cannot make Gemini ask. With the true hints the group **Allow** could replace option A and give **Always ask** its effect again. Not measured: how Gemini groups the true hints, and whether **Allow** then removes the cards in a chat. The Decision stands until that is measured; the measurement needs a code change and a restart.

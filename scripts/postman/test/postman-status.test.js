@@ -8,6 +8,7 @@ import path from 'node:path';
 // userdata.js reads AKI_MCP_DATA_DIR at import and exports it as AKI_DATA_DIR: the daemon's runtime files land in a temp dir, never the owner's.
 const runtimeDir = mkdtempSync(path.join(os.tmpdir(), 'postman-status-test-'));
 process.env.AKI_MCP_DATA_DIR = runtimeDir;
+process.on('exit', () => rmSync(runtimeDir, { recursive: true, force: true }));
 writeFileSync(path.join(runtimeDir, 'daemon.pid'), String(process.pid));
 writeFileSync(path.join(runtimeDir, 'ownership-status.json'), JSON.stringify({
   daemonPid: process.pid,
@@ -35,5 +36,4 @@ assert.equal(stale.running, true);
 assert.equal(stale.attached, false);
 assert.equal(stale.ownerTargetId, null);
 assert.equal(stale.attachedPageCount, 0);
-rmSync(runtimeDir, { recursive: true, force: true });
 console.log('postman-status.test.js: ok');

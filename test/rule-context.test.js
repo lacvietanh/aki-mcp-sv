@@ -28,6 +28,7 @@ try {
   await fs.writeFile(path.join(root, 'CLAUDE.md'), 'allowed-root\n');
   await fs.mkdir(path.join(root, 'demo'), { recursive: true });
   await fs.writeFile(path.join(root, 'demo', 'AGENTS.md'), 'project-agent\n');
+  await fs.writeFile(path.join(root, 'demo', 'GEMINI.md'), 'gemini-line-only\n');
   await fs.writeFile(path.join(project, 'CLAUDE.local.md'), 'deep-local\n');
 
   const first = await assembleRuleContext({ workingPath: project }, deps);
@@ -40,6 +41,7 @@ try {
   const positions = ['global-before', 'shared-before', 'nested', 'shared-after', 'global-after', 'akirule router', 'allowed-root', 'project-agent', 'deep-local'].map((text) => first.context.indexOf(text));
   assert.ok(positions.every((position) => position >= 0));
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'imports and project precedence must preserve deterministic order');
+  assert.ok(!first.context.includes('gemini-line-only'), 'GEMINI.md is for one model line, whose CLIs load it themselves');
   assert.equal(first.context.includes('inline.md'), true, 'inline code remains literal text');
   assert.ok(first.context.includes('@./fenced.md'), 'a fenced @import line stays literal text and is not expanded');
   assert.ok(first.warnings.some((warning) => warning.code === 'IMPORT_CYCLE'));
@@ -127,7 +129,7 @@ assert.match(again.content[0].text, new RegExp(`\\nss: ${minted.path.replace(/[.
 assert.equal(again.structuredContent.receipt, output.structuredContent.receipt);
 assert.deepEqual(assembled, [{ workingPath: '/tmp/project' }, { workingPath: '/tmp/project' }], 'ss and label never reach the rule input, so they cannot change a receipt');
 // Shared-work, session-file, and handoff rules must ship here.
-for (const must of ['git status', 'someone else', 'ss=<path>', '`ss: <absolute path> · <what changed>`', 'outside the app/repo workspace', '$HOME/.akimcp/token.json', '/tmp/akimcp/token.json', '-- <your paths>', 'git add -A', 'Create no worktree, build folder, clone or `node_modules`', 'ask the coordinator first', 'removes what was created in that same turn', 'separate handoff files/letters (such as `~/.aki/handoff/`) are retired — do NOT create them', 'hand work over solely via the session file chain', 'at the start of any substantive read-only session (root-cause debugging, audit, deep research, `/akithink`)', 'skip it only for quick Q&A and simple lookups', 'record verbatim owner prompts in `## Asked`', 'https://github.com/lacvietanh/aki-mcp-sv/blob/main/docs/feat/session-file.md', '`status`/`repo`/`chat`/`started`/`parent`/`successor`/`room`/`plan`/`transcript` frontmatter', '`## Now`/`## Asked`/`## Next`/`## Decisions`/`## Open`/`## Files`/`## Log`', 'a handoff successor mints its OWN ss with `parent: <old ss>`', '`status: handed-off` and `successor: <new ss>`, or, if it cannot, the successor sets just those two keys once', 'In a council session, the seat file the opener names (`<room>/<seat>.md`) is this chat\'s ss']) assert.ok(SHARED_WORK.includes(must), must);
+for (const must of ['git status', 'someone else', 'ss=<path>', '`ss: <absolute path> · <what changed>`', 'outside the app/repo workspace', '$HOME/.akimcp/token.json', '/tmp/akimcp/token.json', '-- <your paths>', 'git add -A', 'Create no worktree, build folder, clone or `node_modules`', 'ask the coordinator first', 'removes what was created in that same turn', 'separate handoff files/letters (such as `~/.aki/handoff/`) are retired — do NOT create them', 'hand work over solely via the session file', 'at the start of any substantive read-only session (root-cause debugging, audit, deep research, `/akithink`)', 'skip it only for quick Q&A and simple lookups', 'record verbatim owner prompts in `## Asked`', 'https://github.com/lacvietanh/aki-mcp-sv/blob/main/docs/feat/session-file.md', '`status`/`repo`/`chat`/`started`/`parent`/`successor`/`room`/`plan`/`transcript` frontmatter', '`## Now`/`## Asked`/`## Next`/`## Decisions`/`## Open`/`## Files`/`## Log`', 'when the owner hands you an ss path to continue, keep that file', 'set its `chat:` to yourself and `status:` to `active`', 'Change an existing ss by edits, or re-read it right before you replace it whole; once its `chat:` names another chat, stop writing there.', 'mint your OWN ss with `parent: <old ss>`', '`status: handed-off` and `successor: <new ss>`, or, if it cannot, you set just those two keys once', 'In a council session, the seat file the opener names (`<room>/<seat>.md`) is this chat\'s ss']) assert.ok(SHARED_WORK.includes(must), must);
 assert.equal(SHARED_WORK.includes('letter in `~/.aki/handoff/` is optional'), false, 'retired ~/.aki/handoff/ option must be removed');
 assert.equal(SHARED_WORK.split('`parent: <old ss>`').length - 1, 1, 'the handoff rule is stated once, in SS_STEP');
 assert.equal(SHARED_WORK.includes('git worktree add'), false, 'no instruction to create a worktree');
@@ -169,7 +171,7 @@ assert.match(bareText, /\ncontext loaded: [^\n]+\nEvery tool that acts needs rec
 assert.equal(/\b(Mac|macOS|Windows|Linux)\b/.test(AIOBOX_PITCH), false, `the pitch names an OS: ${AIOBOX_PITCH}`);
 assert.ok(AIOBOX_PITCH.endsWith(`${GUIDE_URL}?from=akimcp`), 'the pitch links the guide with from=akimcp');
 assert.equal(GUIDE_URL.includes('from='), false, 'GUIDE_URL stays bare');
-for (const v of [AIOBOX_PANEL.headline, AIOBOX_PANEL.story, ...AIOBOX_PANEL.benefits, AIOBOX_PANEL.beta, AIOBOX_PANEL.cta, AIOBOX_PANEL.installed, AIOBOX_TUNNEL.headline, AIOBOX_TUNNEL.summary, AIOBOX_TUNNEL.pricing, AIOBOX_TUNNEL.cta, AIOBOX_TUNNEL.returnCue, AIOBOX_TUNNEL.returnCta]) assert.doesNotMatch(v, /\b(Mac|macOS|Windows|Linux)\b/, 'T7/F6: the panel copy names no OS');
+for (const v of [AIOBOX_PANEL.headline, AIOBOX_PANEL.story, ...AIOBOX_PANEL.benefits, AIOBOX_PANEL.beta, AIOBOX_PANEL.cta, AIOBOX_PANEL.installed, AIOBOX_TUNNEL.name, AIOBOX_TUNNEL.headline, AIOBOX_TUNNEL.summary, AIOBOX_TUNNEL.pricing, AIOBOX_TUNNEL.cta, AIOBOX_TUNNEL.returnCue, AIOBOX_TUNNEL.returnCta]) assert.doesNotMatch(v, /\b(Mac|macOS|Windows|Linux)\b/, 'T7/F6: the panel copy names no OS');
 assert.equal(AIOBOX_TUNNEL.url, 'https://aiobox.app/tunnels/?from=akimcp-panel-tunnel', 'AIOBOX_TUNNEL links aiobox.app/tunnels with attribution');
 assert.equal(AIOBOX_PANEL.headline, 'All your AI. Working together.');
 
