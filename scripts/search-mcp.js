@@ -111,11 +111,17 @@ export function parseGrepLine(line, base, isFile) {
     baseLen = sBase.length + 1;
     rest = s.slice(baseLen);
   } else if (s.startsWith(sBase) && /^[:-]\d+[:-]/.test(s.slice(sBase.length))) {
-    const m = /^([:-])(\d+)\1(.*)$/.exec(s.slice(sBase.length));
-    if (m) return { kind: m[1] === ':' ? 'match' : 'context', prefix: line.slice(0, sBase.length + m[2].length + 2), text: m[3] };
+    const m = /^([:-])(\d+)\1/.exec(s.slice(sBase.length));
+    if (m) {
+      const end = sBase.length + m[2].length + 2;
+      return { kind: m[1] === ':' ? 'match' : 'context', prefix: line.slice(0, end), text: line.slice(end) };
+    }
   } else {
-    const bare = /^(\d+)([:-])(.*)$/.exec(s);
-    if (bare) return { kind: bare[2] === ':' ? 'match' : 'context', prefix: line.slice(0, bare[1].length + 1), text: bare[3] };
+    const bare = /^(\d+)([:-])/.exec(s);
+    if (bare) {
+      const end = bare[1].length + 1;
+      return { kind: bare[2] === ':' ? 'match' : 'context', prefix: line.slice(0, end), text: line.slice(end) };
+    }
   }
   const re = /([:-])(\d+)\1/g;
   const candidates = [];

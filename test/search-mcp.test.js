@@ -179,3 +179,40 @@ test('search_content truncates single lines longer than 400 chars after prefix w
   const shownText = out[1].slice(expectedPrefix.length);
   assert.equal(shownText, `${payload.slice(0, MAX_LINE_TEXT_CHARS)}… [+1600 chars truncated]`);
 });
+
+test('parseGrepLine and single-file search_content preserve backslashes in match and context text', async () => {
+  const rawLine = 'const s = line.replace(/\\\\/g, "/") + "\\n\\"quoted\\"";';
+  const fileBase = '/tmp/repo/sample.js';
+  assert.deepEqual(parseGrepLine(`${fileBase}:12:${rawLine}`, fileBase), {
+    kind: 'match',
+    prefix: `${fileBase}:12:`,
+    text: rawLine,
+  });
+  assert.deepEqual(parseGrepLine(`${fileBase}-11-${rawLine}`, fileBase), {
+    kind: 'context',
+    prefix: `${fileBase}-11-`,
+    text: rawLine,
+  });
+  assert.deepEqual(parseGrepLine(`12:${rawLine}`, fileBase), {
+    kind: 'match',
+    prefix: '12:',
+    text: rawLine,
+  });
+  assert.deepEqual(parseGrepLine(`11-${rawLine}`, fileBase), {
+    kind: 'context',
+    prefix: '11-',
+    text: rawLine,
+  });
+  const singleDir = dir('single-backslash');
+  const singleFile = path.join(singleDir, 'sample.js');
+  const beforeLine = 'const esc = "\\n\\t\\"ok\\"";';
+  const matchLine = 'const out = text.replace(/\\\\/g, "/");';
+  fs.writeFileSync(singleFile, `${beforeLine}\n${matchLine}\n`);
+  const plain = (await text('aki__search_content', { query: 'replace', path: singleFile })).split('\n');
+  assert.equal(plain[0], '1 matching line(s):');
+  assert.ok(plain[1].endsWith(`2:${matchLine}`), `expected 2:${matchLine}, got ${plain[1]}`);
+  const withCtx = (await text('aki__search_content', { query: 'replace', path: singleFile, context: 1 })).split('\n');
+  assert.equal(withCtx[0], '1 matching line(s):');
+  assert.ok(withCtx[1].endsWith(`1-${beforeLine}`), `expected 1-${beforeLine}, got ${withCtx[1]}`);
+  assert.ok(withCtx[2].endsWith(`2:${matchLine}`), `expected 2:${matchLine}, got ${withCtx[2]}`);
+});
