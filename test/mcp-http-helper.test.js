@@ -447,3 +447,59 @@ test('real gatekeeper + tools-server end-to-end (RULE_PUSH, retry, DELETE 403 vs
     fs.rmSync(envRoot, { recursive: true, force: true });
   }
 });
+
+test('AKIMCP_TOKEN_FILE overrides token storage path with 0600 mode, 0700 parent dir, and symlink guard across save/load/clean', { skip: process.platform === 'win32' || (!hasPython3 && 'python3 not available') }, async () => {
+  const customRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aki-custom-tok-')));
+  const customDir = path.join(customRoot, 'nested', 'secrets');
+  const customFile = path.join(customDir, 'state.json');
+  try {
+    await withHelperHarness((req, res, parsed) => {
+      if (parsed?.method === 'initialize') return okJson(res, parsed.id, { capabilities: {} }, { 'MCP-Session-Id': 'sid-custom' });
+      if (parsed?.method === 'tools/list') return okJson(res, parsed.id, { tools: defaultTools() });
+      if (parsed?.method === 'tools/call' && parsed.params?.name === 'aki__akidevrule_context') {
+        return okJson(res, parsed.id, { content: [{ type: 'text', text: `receipt=${R1}` }], structuredContent: { receipt: R1, ss: { path: '/tmp/ss-custom.md' } } });
+      }
+      if (parsed?.method === 'tools/call' && parsed.params?.name === 'aki__read_text_file') {
+        return okJson(res, parsed.id, { content: [{ type: 'text', text: 'custom-ok' }] });
+      }
+      return okJson(res, parsed?.id ?? 1, {});
+    }, async ({ helperFile, tokenFile, mcpUrl }) => {
+      const env = { MCP_URL: mcpUrl, TOKEN: 'tok-custom', AKIMCP_TOKEN_FILE: customFile };
+      const initRes = await runPy(helperFile, ['init'], env);
+      assert.equal(initRes.status, 0, initRes.stderr);
+      assert.equal(fs.existsSync(tokenFile), false, 'default token.json must not be written when AKIMCP_TOKEN_FILE is set');
+      assert.equal(fs.existsSync(customFile), true, 'custom AKIMCP_TOKEN_FILE created');
+      assert.equal(fs.statSync(customDir).mode & 0o777, 0o700, 'parent dir created with 0700');
+      assert.equal(fs.statSync(customFile).mode & 0o777, 0o600, 'custom token file has 0600');
+
+      const callRes = await runPy(helperFile, ['call', 'aki__read_text_file', JSON.stringify({ path: '/repo/doc.md' })], { AKIMCP_TOKEN_FILE: customFile });
+      assert.equal(callRes.status, 0, callRes.stderr);
+      assert.equal(callRes.stdout.trim(), 'custom-ok');
+
+      const cleanRes = await runPy(helperFile, ['clean'], { AKIMCP_TOKEN_FILE: customFile });
+      assert.equal(cleanRes.status, 0, cleanRes.stderr);
+      assert.equal(fs.existsSync(customFile), false, 'clean deletes custom AKIMCP_TOKEN_FILE');
+      assert.equal(fs.existsSync(helperFile), false, 'clean deletes helper file');
+
+      // Symlink guard on AKIMCP_TOKEN_FILE across save (init), load (call), and clean.
+      fs.writeFileSync(helperFile, helperSource, { mode: 0o700 });
+      const victim = path.join(customRoot, 'victim.txt');
+      fs.writeFileSync(victim, 'untouched');
+      const linkPath = path.join(customDir, 'link.json');
+      fs.symlinkSync(victim, linkPath);
+      const saveSym = await runPy(helperFile, ['init'], { MCP_URL: mcpUrl, TOKEN: 'tok-sym', AKIMCP_TOKEN_FILE: linkPath });
+      assert.notEqual(saveSym.status, 0);
+      assert.match(saveSym.stderr, /refused symlink/);
+      const loadSym = await runPy(helperFile, ['call', 'aki__read_text_file', '{}'], { AKIMCP_TOKEN_FILE: linkPath });
+      assert.notEqual(loadSym.status, 0);
+      assert.match(loadSym.stderr, /refused symlink/);
+      const cleanSym = await runPy(helperFile, ['clean'], { AKIMCP_TOKEN_FILE: linkPath });
+      assert.notEqual(cleanSym.status, 0);
+      assert.match(cleanSym.stderr, /refused symlink/);
+      assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched', 'symlink target untouched');
+      assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'clean must refuse symlink instead of removing it');
+    });
+  } finally {
+    fs.rmSync(customRoot, { recursive: true, force: true });
+  }
+});

@@ -84,3 +84,126 @@ test('move_file changes only the case of a name', { skip: ignoresCase ? false : 
   const names = fs.readdirSync(path.join(home, 'work')).filter((name) => /^spelling/i.test(name));
   assert.deepEqual([names, fs.readFileSync(path.join(home, 'work', 'spelling.txt'), 'utf8')], [['spelling.txt'], 'kept']);
 });
+
+test('read_text_file startLine/endLine slices accurately with honest headers and input validation', async () => {
+  const sample = path.join(home, 'work', 'lines.txt');
+  fs.writeFileSync(sample, ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7'].join('\n') + '\n');
+  assert.equal(await call('read_text_file', { path: sample, startLine: 3, endLine: 5 }), '[lines 3–5 of 7]\nL3\nL4\nL5');
+  assert.equal(await call('read_text_file', { path: sample, startLine: 5 }), '[lines 5–7 of 7]\nL5\nL6\nL7');
+  assert.equal(await call('read_text_file', { path: sample, endLine: 3 }), '[lines 1–3 of 7]\nL1\nL2\nL3');
+  assert.equal(await call('read_text_file', { path: sample, startLine: 4, endLine: 4 }), '[lines 4–4 of 7]\nL4');
+  assert.equal(await call('read_text_file', { path: sample, startLine: 20 }), '[lines 20–EOF: beyond EOF (file has 7 lines)]');
+  assert.equal(await call('read_text_file', { path: sample, startLine: 20, endLine: 25 }), '[lines 20–25: beyond EOF (file has 7 lines)]');
+
+  // Legacy full, head, and tail stay raw with no slice header.
+  assert.equal(await call('read_text_file', { path: sample }), 'L1\nL2\nL3\nL4\nL5\nL6\nL7\n');
+  assert.equal(await call('read_text_file', { path: sample, head: 2 }), 'L1\nL2');
+  assert.equal(await call('read_text_file', { path: sample, tail: 2 }), 'L7\n');
+
+  const empty = path.join(home, 'work', 'empty.txt');
+  fs.writeFileSync(empty, '');
+  assert.equal(await call('read_text_file', { path: empty, startLine: 1, endLine: 5 }), '[lines 1–5: beyond EOF (file has 0 lines)]');
+
+  // File > 2 MB reports size when more lines follow and (EOF) at end.
+  const big = path.join(home, 'work', 'big-lines.txt');
+  const bigLine = 'x'.repeat(100);
+  const totalBigLines = 22_000;
+  fs.writeFileSync(big, Array.from({ length: totalBigLines }, (_, i) => `${i + 1}:${bigLine}`).join('\n') + '\n');
+  const midBig = await call('read_text_file', { path: big, startLine: 10, endLine: 11 });
+  assert.match(midBig, /^\[lines 10–11; more lines follow — 2\.\d MB\]\n10:x+\n11:x+$/);
+  const eofBig = await call('read_text_file', { path: big, startLine: totalBigLines - 1, endLine: totalBigLines + 5 });
+  assert.match(eofBig, new RegExp(`^\\[lines ${totalBigLines - 1}–${totalBigLines} of ${totalBigLines} \\(EOF\\)\\]\\n${totalBigLines - 1}:x+\\n${totalBigLines}:x+$`));
+
+  // Invalid combinations and bounds are refused.
+  for (const args of [
+    { path: sample, startLine: 1, head: 2 },
+    { path: sample, endLine: 3, tail: 2 },
+    { path: sample, startLine: 5, endLine: 2 },
+    { path: sample, startLine: 0 },
+    { path: sample, startLine: 1.5 },
+  ]) {
+    const res = await client.callTool({ name: 'read_text_file', arguments: args });
+    assert.equal(res.isError, true, `expected error for ${JSON.stringify(args)}`);
+  }
+});
+
+test('read_text_file preserves multi-byte UTF-8 and CRLF across 1024-byte chunk boundaries in head, tail, and startLine/endLine', async () => {
+  const utf8File = path.join(home, 'work', 'vietnamese.txt');
+  // Pad to place 3-byte Vietnamese characters directly across the 1024-byte chunk boundary.
+  const pad = 'a'.repeat(1022);
+  const lines = [
+    `${pad}tiếng Việt đầu tiên`,
+    'dòng thứ hai có dấu chuẩn ệ ộ ữ',
+    `${'b'.repeat(1023)}biên thứ hai tiếng Việt`,
+    'dòng cuối cùng trọn vẹn ư ơ đ',
+  ];
+  fs.writeFileSync(utf8File, lines.join('\r\n') + '\r\n', 'utf8');
+  const headOut = await call('read_text_file', { path: utf8File, head: 2 });
+  assert.equal(headOut.includes('\uFFFD'), false, 'head has no U+FFFD replacement char');
+  assert.equal(headOut, `${lines[0]}\n${lines[1]}`);
+
+  const tailOut = await call('read_text_file', { path: utf8File, tail: 3 });
+  assert.equal(tailOut.includes('\uFFFD'), false, 'tail has no U+FFFD replacement char');
+  assert.equal(tailOut, `${lines[2]}\n${lines[3]}\n`);
+
+  const rangeOut = await call('read_text_file', { path: utf8File, startLine: 1, endLine: 4 });
+  assert.equal(rangeOut.includes('\uFFFD'), false, 'startLine/endLine has no U+FFFD replacement char');
+  assert.equal(rangeOut, `[lines 1–4 of 4]\n${lines.join('\n')}`);
+});
+
+test('read_text_file with startLine/endLine still refuses credential files and redacts secrets through the tools server', async () => {
+  const credFile = path.join(process.env.AKI_MCP_DATA_DIR, 'tokens.json');
+  fs.mkdirSync(path.dirname(credFile), { recursive: true });
+  fs.writeFileSync(credFile, '{"secret":"top"}\n');
+  const refused = await client.callTool({ name: 'read_text_file', arguments: { path: credFile, startLine: 1, endLine: 1 } });
+  assert.equal(refused.isError, true, 'credential file stays refused with startLine/endLine');
+
+  const { createToolsServer } = await import('../scripts/tools-server.js');
+  const ts = createToolsServer();
+  const [cSide, sSide] = InMemoryTransport.createLinkedPair();
+  await ts.connect(sSide);
+  const c = new Client({ name: 'redact-range', version: '0' });
+  await c.connect(cSide);
+  try {
+    const secretFile = path.join(home, 'work', 'env-sample.txt');
+    const fakeTok = ['ghp_', 'A'.repeat(36)].join('');
+    fs.writeFileSync(secretFile, `line1\nTOKEN=${fakeTok}\nline3\n`);
+    const res = await c.callTool({ name: 'aki__read_text_file', arguments: { path: secretFile, startLine: 2, endLine: 2 } });
+    assert.ok(!res.isError);
+    const out = res.content[0].text;
+    assert.ok(out.startsWith('[lines 2–2 of 3]\n'));
+    assert.equal(out.includes(fakeTok), false, 'secret token is redacted in line-range output');
+    assert.ok(out.includes('[redacted]'));
+  } finally {
+    await c.close();
+    await ts.close();
+  }
+});
+
+test('edit_file refuses empty oldText and ambiguous multi-matches on exact and whitespace-tolerant paths without writing', async () => {
+  const target = path.join(home, 'work', 'dup.txt');
+  const initial = '  alpha\nkeep\n  alpha\n  alpha\n  alpha\n  alpha\n  alpha\n';
+  fs.writeFileSync(target, initial);
+
+  const emptyErr = await client.callTool({ name: 'edit_file', arguments: { path: target, edits: [{ oldText: '', newText: 'x' }] } });
+  assert.equal(emptyErr.isError, true);
+  assert.match(emptyErr.content[0].text, /oldText must not be empty/);
+
+  const exactDup = await client.callTool({ name: 'edit_file', arguments: { path: target, edits: [{ oldText: '  alpha', newText: '  beta' }] } });
+  assert.equal(exactDup.isError, true);
+  assert.match(exactDup.content[0].text, /oldText matched 6 times \(lines 1, 3, 4, 5, 6…\); add surrounding context so the match is unique/);
+
+  // Whitespace-tolerant fallback (no exact match for 'alpha' with different indent) also catches all duplicates.
+  const wsDup = await client.callTool({ name: 'edit_file', arguments: { path: target, edits: [{ oldText: '    alpha', newText: '    beta' }] } });
+  assert.equal(wsDup.isError, true);
+  assert.match(wsDup.content[0].text, /oldText matched 6 times \(lines 1, 3, 4, 5, 6…\); add surrounding context so the match is unique/);
+  assert.equal(fs.readFileSync(target, 'utf8'), initial, 'ambiguous edit must not write to disk');
+
+  // Unique match still succeeds (dryRun and real write).
+  const dry = await call('edit_file', { path: target, edits: [{ oldText: 'keep\n  alpha', newText: 'keep\n  beta' }], dryRun: true });
+  assert.match(dry, /^-  alpha$/m);
+  assert.match(dry, /^\+  beta$/m);
+  assert.equal(fs.readFileSync(target, 'utf8'), initial, 'dryRun leaves file untouched');
+  await call('edit_file', { path: target, edits: [{ oldText: 'keep\n  alpha', newText: 'keep\n  beta' }] });
+  assert.ok(fs.readFileSync(target, 'utf8').includes('keep\n  beta\n'));
+});

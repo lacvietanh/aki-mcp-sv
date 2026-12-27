@@ -1,5 +1,5 @@
 # Connecting to AkiMCP over HTTP
-> Guide rev 6 · AkiMCP 4.5+
+> Guide rev 7 · AkiMCP 4.5+
 
 ## 0. Kickoff block
 ````text
@@ -12,12 +12,12 @@ AKIMCP_SHARED=1 (optional — present when shared / self-revoke disabled)
 ````
 `TOKEN` defaults to 4h (owner may extend in panel); ends on revoke, expiry, or a full roll (4.5+ keeps it across restarts).
 
-## 1. Token & state storage (security lock)
-- Never print `TOKEN` in chat, commits, URLs, logs, CLI `argv`, or public output, and **never write `TOKEN` or `token.json` inside an app or repo workspace** (dev servers serve workspace files; Export/Share/Deploy bundles them).
-- Pick the first matching tier:
-  1. **Persistent shell / shared host / GUI client:** shell memory or client secret vars only.
-  2. **VM with shell (preferred):** save `{url, token, name, sid, receipt, ss, shared, ctxTool, gatedTools}` in one `0600` JSON file **outside** workspace (`$HOME/.akimcp/token.json` if `$HOME` persists across turns, else `/tmp/akimcp/token.json`, atomic write, no symlink) beside helper `akimcp.py`.
-  3. **No writable outside-workspace path, or missing/`401` after compaction:** fail closed — memory only, or stop and ask for a new kickoff; never scan other `/tmp/*` files, logs, or caches.
+## 1. Token & state storage (most persistent private `0600`)
+Never print, commit, or serve `TOKEN` (no chat, commits, URLs, logs, CLI `argv`). Keep `{url, token, name, sid, receipt, ss, shared, ctxTool, gatedTools}` in one `0600` file (atomic write, no symlink) at the first safe tier:
+1. **Verified kickoff `GUIDE`:** if the kickoff names a verified guide (`0600`, gitignored, unserved/`HTTP 403` canary, `clean` before export/share), follow it; do not downgrade to `/tmp`.
+2. **Persistent `$HOME` (default):** `$HOME/.akimcp/token.json` (`0600`, dir `0700`) beside `akimcp.py` when `$HOME` persists (or client/shell secrets on shared hosts).
+3. **Verified workspace file (only when `$HOME` and `/tmp` wipe):** a non-symlink `0600` file masked by `.gitignore` and verified via a harmless nonce probe not served locally (`HTTP 403`/`404` or unserved); never auto-edit dev-server config; delete before export/share.
+4. **`/tmp` fallback / fail closed:** `/tmp/akimcp/token.json` (`0600`, dir `0700`) only when no safer persistent path exists or checks fail; if missing/`401` after compaction, fail closed and ask for a new kickoff — never scan other `/tmp/*` files, logs, or caches.
 
 ## 2. Handshake & reusable helper
 One JSON-RPC 2.0 object per `POST` to `MCP_URL` (plain JSON; CORS exposes `MCP-Session-Id`, allows `DELETE`). Headers: `Authorization: Bearer <TOKEN>`, `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-06-18`, `User-Agent: akimcp-client/1.0`, plus `MCP-Session-Id` after `initialize`.
@@ -25,22 +25,23 @@ One JSON-RPC 2.0 object per `POST` to `MCP_URL` (plain JSON; CORS exposes `MCP-S
 2. **`tools/list`** → discover context and receipt-gated tools (`aki__` by default).
 3. **`tools/call` `<ctxTool>`** → `{}` on cold kickoff, or `{"workingPath":"/abs/path/to/repo"}` once a repo is named (`ss` on later calls). Save `receipt` (`sha256:<64 hex>`) and `ss`; gated tools refuse without `receipt`.
 
-### 2a. Reusable Python 3 helper (write once outside workspace, call in 1 line)
-Run `mkdir -p -m 700 /tmp/akimcp` (or `$HOME/.akimcp`), save `akimcp.py`, then run `MCP_URL=... TOKEN=... NAME=... AKIMCP_SHARED=1 python3 /tmp/akimcp/akimcp.py init [workingPath]` (omit `NAME`/`AKIMCP_SHARED` when absent; secrets via env, never `argv`):
+### 2a. Reusable Python 3 helper (write once, call in 1 line)
+Run `mkdir -p -m 700 "$HOME/.akimcp"` (or `/tmp/akimcp` fallback), save `akimcp.py`, then run `MCP_URL=... TOKEN=... NAME=... AKIMCP_SHARED=1 python3 "$HOME/.akimcp/akimcp.py" init [workingPath]` (`AKIMCP_TOKEN_FILE=<path>` overrides token path; omit `NAME`/`AKIMCP_SHARED` when absent; secrets via env, never `argv`):
 ````python
 #!/usr/bin/env python3
 import json, os, re, sys, tempfile, urllib.error as ue, urllib.request as ur
-D = os.path.dirname(os.path.abspath(__file__)); F = os.path.join(D, "token.json")
+D = os.path.dirname(os.path.abspath(__file__)); F = os.environ.get("AKIMCP_TOKEN_FILE") or os.path.join(D, "token.json")
 PV, UA = "2025-06-18", "akimcp-client/1.0"
 def save(s):
   if os.path.islink(F): sys.exit(f"refused symlink: {F}")
-  os.umask(0o077)
-  with tempfile.NamedTemporaryFile("w", dir=D, delete=False, encoding="utf-8") as f: json.dump(s, f); t = f.name
+  fd = os.path.dirname(os.path.abspath(F)); os.makedirs(fd, mode=0o700, exist_ok=True); os.umask(0o077)
+  with tempfile.NamedTemporaryFile("w", dir=fd, delete=False, encoding="utf-8") as f: json.dump(s, f); t = f.name
   os.chmod(t, 0o600); os.replace(t, F)
 def load():
   if os.path.islink(F): sys.exit(f"refused symlink: {F}")
   with open(F, encoding="utf-8") as f: return json.load(f)
 def clean():
+  if os.path.islink(F): sys.exit(f"refused symlink: {F}")
   for p in (F, os.path.abspath(__file__)):
     if os.path.exists(p) or os.path.islink(p): os.remove(p)
 def hd(x): return {k.lower(): v for k, v in x.items()}
@@ -122,10 +123,9 @@ elif cmd == "revoke":
   elif st == 401: clean(); print("token already invalid (HTTP 401); local state removed")
   else: sys.exit(f"revoke HTTP {st}: {b[:160]}")
 ````
-1-line calls: `python3 /tmp/akimcp/akimcp.py call aki__git '{"op":"status","repoPath":"/path"}'` (`ctx /path` binds a repo; `clean` removes only local files; exit `2` on `RULE_PUSH:`/`RULE_RECEIPT_*` means read the printed rules/context before re-calling).
-
+1-line calls: `python3 "$HOME/.akimcp/akimcp.py" call aki__git '{"op":"status","repoPath":"/path"}'` (`ctx /path` binds a repo; after compaction run `ctx` and re-read `ss`; `clean` removes local files; exit `2` = read printed rules first).
 ### 2b. Non-Python clients
-- **Node 18+:** mirror `akimcp.py` with `fetch()` + `0600` `token.json` outside workspace.
+- **Node 18+:** mirror `akimcp.py` with `fetch()` + `0600` `token.json` per §1.
 - **POSIX sh / curl 7.55+:** header via stdin, never `argv`: `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- -A 'akimcp-client/1.0' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18'`; check HTTP `200`, extract `MCP-Session-Id` (`awk -F':' 'tolower($1)=="mcp-session-id"{sub(/^[[:space:]]+/,"",$2); print $2; exit}'`).
 - **Postman:** collection vars `mcp_url`, `token` (secret), `session_id`; on `initialize`: `const sid = pm.response.headers.get("MCP-Session-Id"); if (sid) pm.collectionVariables.set("session_id", sid);`.
 
@@ -135,10 +135,9 @@ elif cmd == "revoke":
 | `401 Unauthorized` | wrong/expired/revoked | after revoke: done; else fail closed, ask for new kickoff |
 | `403 Forbidden` / `self_revoke_disabled` | WAF blocked UA, or shared token refused `DELETE` | send `User-Agent: akimcp-client/1.0`; on `self_revoke_disabled` run `clean` instead |
 | `404 Session not found` | missing/stale `MCP-Session-Id` | re-run `initialize`, update `sid`, retry |
-| `RULE_PUSH:` / `RULE_RECEIPT_*` (exit `2`) | new path/re-anchor rules or stale receipt | read the printed rules/context, then re-call with updated `receipt` |
+| `RULE_PUSH:` / `RULE_RECEIPT_*` (exit `2`) | new path/re-anchor rules or stale receipt | read printed rules/context, then re-call with updated `receipt` |
 | connection error | server/tunnel down | tell owner; no retry loop |
-
 ## 4. Revoke & cleanup
-Only when the owner says the work is done (never on compaction or transient errors), and never a token shared with others (`AKIMCP_SHARED=1` or `403 self_revoke_disabled` / `SELF_REVOKE_DISABLED` — run `python3 /tmp/akimcp/akimcp.py clean` to delete only local `token.json` and `akimcp.py`):
-- **`DELETE`:** `python3 /tmp/akimcp/akimcp.py revoke` (or the §2b curl with `-f -X DELETE "$MCP_URL"`, then `rm -rf /tmp/akimcp`). `2xx`/`401` → delete `token.json` and helper; `403 self_revoke_disabled` → clean local files only; on network error ask owner to click **Revoke** in panel first.
-- **POST-only (4.3.0+):** `aki__temp_token` `{"op":"revoke_self","receipt":"sha256:<64 hex>"}`, then delete `token.json` and helper (blocked with `SELF_REVOKE_DISABLED` for shared tokens).
+Only when the owner says the work is done (never on compaction or transient errors), and never a token shared with others (`AKIMCP_SHARED=1` or `403 self_revoke_disabled` / `SELF_REVOKE_DISABLED` — run `python3 "$HOME/.akimcp/akimcp.py" clean` to delete local token/state and `akimcp.py`):
+- **`DELETE`:** `python3 "$HOME/.akimcp/akimcp.py" revoke` (or §2b curl with `-f -X DELETE "$MCP_URL"`, then remove token file and helper). `2xx`/`401` → delete token file and helper; `403 self_revoke_disabled` → clean local files only; on network error ask owner to click **Revoke** in panel first.
+- **POST-only (4.3.0+):** `aki__temp_token` `{"op":"revoke_self","receipt":"sha256:<64 hex>"}`, then delete token file and helper (blocked with `SELF_REVOKE_DISABLED` for shared tokens).

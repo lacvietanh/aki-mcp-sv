@@ -69,7 +69,7 @@ export function shapeForModel(raw) {
   const omittedLines = cleaned.slice(head.length, cleaned.length - tail.length).split('\n').length;
   const saved = saveRaw(raw);
   const where = saved
-    ? `Raw output${saved.stored < raw.length ? ` (first ${saved.stored} of ${raw.length} chars)` : ''} saved to ${saved.file} — read_text_file with head/tail, or search_content on it.`
+    ? `Raw output${saved.stored < raw.length ? ` (first ${saved.stored} of ${raw.length} chars)` : ''} saved to ${saved.file} — read_text_file with head/tail/startLine/endLine, or search_content on it.`
     : 'Raw output could not be saved.';
   return `[output truncated: ${cleaned.length} chars, showing the first ${head.length} and last ${tail.length}. ${where}]\n${head}\n[... ${omittedLines} lines omitted ...]\n${tail}`;
 }

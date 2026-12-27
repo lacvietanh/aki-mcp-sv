@@ -193,3 +193,8 @@ test('the Gemini tab documents the connectors page, token recovery and the appro
   const outsideGemini = html.slice(0, start) + html.slice(end);
   assert.ok(outsideGemini.includes('https://gemini.google.com/saved-info'), 'preserves GEMINI_SETTINGS_URL in Section 3');
 });
+
+test('WEB_PROMPT instructs clients to re-call akidevrule_context without knownReceipt and re-read ss after compaction', () => {
+  const { html } = getDefaultReadOnly();
+  assert.ok(html.includes('after every context compaction re-call aki__akidevrule_context without knownReceipt and re-read your ss file'), 'default WEB_PROMPT includes post-compaction rule reload');
+});

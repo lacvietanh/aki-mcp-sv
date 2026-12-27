@@ -350,10 +350,14 @@ const insideDir = (file, dir) => {
 };
 
 // File under ~/.aki/aiobox read verbatim; `{x}` must match FILE_ID and stay inside the folder.
-function fileUnder(template, args) {
+function fileUnder(template, args, op) {
   const rel = template.replace(/\{([^{}]+)\}/g, (_, key) => {
     const value = args?.[key];
-    if (typeof value !== 'string' || !FILE_ID.test(value)) throw new Refusal('no_file', `args.${key} must match ${FILE_ID}`, 'pass it as the op guide says');
+    if (typeof value !== 'string' || !FILE_ID.test(value)) {
+      const why = value === undefined ? `missing args.${key}` : `args.${key} must be a single name (no /, .., or leading .)`;
+      const next = op ? `call op=${op} with args:{"${key}":"<name>"}` : `pass args:{"${key}":"<name>"}`;
+      throw new Refusal('no_file', why, next);
+    }
     return value;
   });
   const full = path.resolve(aioboxDir(), rel);
@@ -380,7 +384,7 @@ function readVerbatim(full) {
 }
 async function viaFile({ op, entry, call }) {
   if (typeof entry.file !== 'string') throw new Refusal('no_file', `op=${op} names no file`, 'update AIObox');
-  const full = fileUnder(entry.file, call.args);
+  const full = fileUnder(entry.file, call.args, op);
   if (full === windowsFile()) await freshMap();
   const text = readVerbatim(full);
   if (text === null) throw aioboxRunning() ? new Refusal('no_file', `${path.relative(aioboxDir(), full)} does not exist`, 'check the args against op=state') : notRunning();

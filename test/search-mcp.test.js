@@ -16,6 +16,7 @@ fs.writeFileSync(path.join(dataDir, 'setting.json'), JSON.stringify({ folders: [
 process.env.AKI_MCP_DATA_DIR = dataDir;
 
 const { createToolsServer } = await import('../scripts/tools-server.js');
+const { parseGrepLine, MAX_LINE_TEXT_CHARS } = await import('../scripts/search-mcp.js');
 const server = createToolsServer();
 const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
 let client;
@@ -119,4 +120,62 @@ test('search_content with grep missing from PATH is an error, never "no lines ma
   } finally {
     process.env.PATH = savedPath;
   }
+});
+
+test('search_content context returns surrounding lines, counts matches separately, and trims trailing -- on limit', async () => {
+  const ctxDir = dir('ctx');
+  fs.writeFileSync(path.join(ctxDir, 'notes.txt'), [
+    'L1 before', 'L2 before', 'L3 match-one', 'L4 after', 'L5 after',
+    'L6 middle', 'L7 middle', 'L8 middle',
+    'L9 before', 'L10 before', 'L11 match-two', 'L12 after', 'L13 after',
+  ].join('\n') + '\n');
+  const full = (await text('aki__search_content', { query: 'match-', path: ctxDir, context: 2 })).split('\n');
+  assert.equal(full[0], '2 matching line(s):');
+  assert.ok(full.some((l) => l.endsWith('notes.txt-1-L1 before')));
+  assert.ok(full.some((l) => l.endsWith('notes.txt:3:L3 match-one')));
+  assert.ok(full.some((l) => l.endsWith('notes.txt-5-L5 after')));
+  assert.ok(full.includes('--'));
+  assert.ok(full.some((l) => l.endsWith('notes.txt:11:L11 match-two')));
+
+  // When limit cuts right at a '--' group separator (line 6 of output), the trailing '--' is stripped.
+  const capped = (await text('aki__search_content', { query: 'match-', path: ctxDir, context: 2, limit: 6 })).split('\n');
+  assert.equal(capped[0], '2 matching line(s), showing 1 match(es) in 5 output line(s) (truncated: raise limit or narrow path/glob):');
+  assert.notEqual(capped.at(-1), '--', 'no dangling -- at end of capped output');
+  assert.equal(capped.length, 6);
+});
+
+test('search_content with context hides credential file lines on both match (:) and context (-)', async () => {
+  fs.writeFileSync(path.join(dataDir, 'tokens.json'), 'before-cred\nsecret-needle\nafter-cred\n');
+  fs.writeFileSync(path.join(dataDir, 'public.txt'), 'before-pub\nsecret-needle\nafter-pub\n');
+  const out = await text('aki__search_content', { query: 'secret-needle', path: dataDir, context: 1 });
+  assert.ok(out.includes('public.txt:2:secret-needle'));
+  assert.ok(out.includes('public.txt-1-before-pub'));
+  assert.equal(out.includes('tokens.json'), false, 'credential file excluded from both match and context lines');
+  assert.equal(out.includes('before-cred'), false, 'credential context line excluded');
+});
+
+test('search_content and parseGrepLine handle -digits- folders and Windows C:/ paths accurately', async () => {
+  const dashDir = dir('dir-1-x');
+  fs.writeFileSync(path.join(dashDir, 'file.txt'), 'ctx-before\nhit-token\nctx-after\n');
+  const out = (await text('aki__search_content', { query: 'hit-token', path: tree, context: 1 })).split('\n');
+  assert.equal(out[0], '1 matching line(s):');
+  assert.ok(out.some((l) => l.includes('dir-1-x') && l.endsWith('file.txt-1-ctx-before')));
+  assert.ok(out.some((l) => l.includes('dir-1-x') && l.endsWith('file.txt:2:hit-token')));
+
+  const winCtx = parseGrepLine('C:/repo/dir-1-x/a.txt-4-time 10:20:30', 'C:/repo');
+  assert.deepEqual(winCtx, { kind: 'context', prefix: 'C:/repo/dir-1-x/a.txt-4-', text: 'time 10:20:30' });
+  const winMatch = parseGrepLine('C:/repo/dir-1-x/a.txt:5:found here', 'C:/repo');
+  assert.deepEqual(winMatch, { kind: 'match', prefix: 'C:/repo/dir-1-x/a.txt:5:', text: 'found here' });
+});
+
+test('search_content truncates single lines longer than 400 chars after prefix without losing path or line number', async () => {
+  const longDir = dir('minified');
+  const payload = 'needle-' + 'x'.repeat(2000 - 'needle-'.length);
+  fs.writeFileSync(path.join(longDir, 'bundle.js'), `${payload}\n`);
+  const out = (await text('aki__search_content', { query: 'needle-', path: longDir })).split('\n');
+  assert.equal(out[0], '1 matching line(s):');
+  const expectedPrefix = `${path.join(longDir, 'bundle.js')}:1:`;
+  assert.ok(out[1].startsWith(expectedPrefix), 'path and line number prefix preserved verbatim');
+  const shownText = out[1].slice(expectedPrefix.length);
+  assert.equal(shownText, `${payload.slice(0, MAX_LINE_TEXT_CHARS)}… [+1600 chars truncated]`);
 });

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { esc } from './html.js';
 import { aioboxInstalled, AIOBOX_PANEL, AIOBOX_CONNECT, AIOBOX_TUNNEL } from './aiobox-guide.js';
-import { IDENTITY, appliedKeys } from './mcp-name.js';
+import { IDENTITY, appliedKeys, served } from './mcp-name.js';
 import { RESTART, renderIdentityField } from './identity-panel.js';
 import { TEMP_TTL_MS, TEMP_EXTEND_MS } from './oauth.js';
 import { addableRefusedHosts, formatRefusedBanner } from './oauth-callbacks.js';
@@ -32,7 +32,7 @@ const TAILSCALE_FUNNEL_URL = 'https://tailscale.com/docs/features/tailscale-funn
 // Static on purpose: tool details live in tool descriptions and aki__akidevrule_context; only the two musts stay here, as a client-side instruction is the one place that can insist.
 const WEB_PROMPT = [
   `Always use the ${IDENTITY.key} tools${IDENTITY.prefix ? ` (${IDENTITY.prefix}*)` : ''} for local files, shell and browser.`,
-  'You MUST follow /akirule in every chat, in full, from your first action on. Never skip it, even for a small task.',
+  `You MUST follow /akirule in every chat, in full, from your first action on, and after every context compaction re-call ${served('akidevrule_context')} without knownReceipt and re-read your ss file. Never skip it, even for a small task.`,
 ].join('\n');
 
 // Footer = akitao.com AppFooter.vue `products`/`socialLinks` (UNIDOC Web §2.4b): same order, names, URLs; icons hotlinked from akitao.com, a name beside each so it reads offline.

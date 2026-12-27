@@ -9,8 +9,11 @@
 // favor of find_path/search_content (search-mcp.js), which return both files and directories,
 // whole-tree, in one call. read_file (deprecated alias), read_multiple_files, and read_media_file are
 // dropped as YAGNI; all three are cheap to add back if a real need shows up.
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
 import { z } from 'zod';
@@ -24,60 +27,123 @@ function createUnifiedDiff(original, modified, filepath) {
   return createTwoFilesPatch(filepath, filepath, normalizeLineEndings(original), normalizeLineEndings(modified), 'original', 'modified');
 }
 
-// Memory-efficient tail: reads from the end in fixed-size chunks instead of loading the whole file.
+const LINE_COUNT_SIZE_LIMIT = 2 * 1024 * 1024;
+
+// Memory-efficient tail: collects raw chunks from the end before UTF-8 decoding so multi-byte sequences never split across chunk boundaries.
 async function tailFile(filePath, numLines) {
+  if (numLines <= 0) return '';
   const CHUNK_SIZE = 1024;
   const { size: fileSize } = await fs.stat(filePath);
   if (fileSize === 0) return '';
   const handle = await fs.open(filePath, 'r');
   try {
-    const lines = [];
+    const chunks = [];
     let position = fileSize;
+    let newlines = 0;
     const chunk = Buffer.alloc(CHUNK_SIZE);
-    let remainingText = '';
-    while (position > 0 && lines.length < numLines) {
+    while (position > 0 && newlines <= numLines) {
       const size = Math.min(CHUNK_SIZE, position);
       position -= size;
       const { bytesRead } = await handle.read(chunk, 0, size, position);
       if (!bytesRead) break;
-      const chunkText = chunk.subarray(0, bytesRead).toString('utf-8') + remainingText;
-      const chunkLines = normalizeLineEndings(chunkText).split('\n');
-      if (position > 0) remainingText = chunkLines.shift();
-      for (let i = chunkLines.length - 1; i >= 0 && lines.length < numLines; i--) lines.unshift(chunkLines[i]);
+      const slice = Buffer.from(chunk.subarray(0, bytesRead));
+      for (let i = 0; i < slice.length; i++) if (slice[i] === 0x0a) newlines++;
+      chunks.push(slice);
     }
-    return lines.join('\n');
+    let buf = Buffer.concat(chunks.reverse());
+    if (position > 0) {
+      const firstNl = buf.indexOf(0x0a);
+      if (firstNl !== -1) buf = buf.subarray(firstNl + 1);
+    }
+    return normalizeLineEndings(buf.toString('utf-8')).split('\n').slice(-numLines).join('\n');
   } finally {
     await handle.close();
   }
 }
 
 async function headFile(filePath, numLines) {
+  if (numLines <= 0) return '';
   const handle = await fs.open(filePath, 'r');
   try {
     const lines = [];
+    const decoder = new StringDecoder('utf8');
     let buffer = '';
     let offset = 0;
     const chunk = Buffer.alloc(1024);
     while (lines.length < numLines) {
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
-      if (!bytesRead) break;
+      if (!bytesRead) {
+        buffer += decoder.end();
+        break;
+      }
       offset += bytesRead;
-      buffer += chunk.subarray(0, bytesRead).toString('utf-8');
+      buffer += decoder.write(chunk.subarray(0, bytesRead));
       const newlineIdx = buffer.lastIndexOf('\n');
       if (newlineIdx !== -1) {
         const complete = buffer.slice(0, newlineIdx).split('\n');
         buffer = buffer.slice(newlineIdx + 1);
         for (const line of complete) {
-          lines.push(line);
+          lines.push(line.replace(/\r$/, ''));
           if (lines.length >= numLines) break;
         }
       }
     }
-    if (buffer.length && lines.length < numLines) lines.push(buffer);
+    if (buffer.length && lines.length < numLines) lines.push(buffer.replace(/\r$/, ''));
     return lines.join('\n');
   } finally {
     await handle.close();
   }
+}
+
+function countFileLines(filePath) {
+  return new Promise((resolve, reject) => {
+    let newlines = 0;
+    let totalBytes = 0;
+    let lastByte = -1;
+    const stream = fsSync.createReadStream(filePath);
+    stream.on('data', (buf) => {
+      totalBytes += buf.length;
+      if (buf.length) lastByte = buf[buf.length - 1];
+      for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) newlines++;
+    });
+    stream.on('error', reject);
+    stream.on('end', () => resolve(totalBytes === 0 ? 0 : newlines + (lastByte === 0x0a ? 0 : 1)));
+  });
+}
+
+async function readLineRange(filePath, startLine = 1, endLine = Infinity) {
+  const { size } = await fs.stat(filePath);
+  const endLabel = Number.isFinite(endLine) ? endLine : 'EOF';
+  if (size === 0) return `[lines ${startLine}–${endLabel}: beyond EOF (file has 0 lines)]`;
+  const stream = fsSync.createReadStream(filePath, { encoding: 'utf8' });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const collected = [];
+  let lineNum = 0;
+  let hasMore = false;
+  try {
+    for await (const line of rl) {
+      lineNum++;
+      if (lineNum < startLine) continue;
+      if (lineNum <= endLine) {
+        collected.push(line);
+      } else {
+        hasMore = true;
+        break;
+      }
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  if (!collected.length) return `[lines ${startLine}–${endLabel}: beyond EOF (file has ${lineNum} lines)]`;
+  const actualEnd = startLine + collected.length - 1;
+  const body = collected.join('\n');
+  if (size <= LINE_COUNT_SIZE_LIMIT) {
+    const totalLines = hasMore ? await countFileLines(filePath) : actualEnd;
+    return `[lines ${startLine}–${actualEnd} of ${totalLines}]\n${body}`;
+  }
+  if (hasMore) return `[lines ${startLine}–${actualEnd}; more lines follow — ${(size / 1024 / 1024).toFixed(1)} MB]\n${body}`;
+  return `[lines ${startLine}–${actualEnd} of ${actualEnd} (EOF)]\n${body}`;
 }
 
 // 'wx' fails if the target already exists (including as a symlink) — no silent follow-through a
@@ -118,41 +184,65 @@ async function freeDestination(realSource, realDest, destination) {
   throw new Error(`${destination} already exists; nothing was moved. Move it away first, or choose another name.`);
 }
 
+function formatMatchLines(lineNumbers) {
+  return lineNumbers.length > 5 ? `${lineNumbers.slice(0, 5).join(', ')}…` : lineNumbers.join(', ');
+}
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++;
+  return line;
+}
+
 async function applyFileEdits(filePath, edits, dryRun) {
   const original = normalizeLineEndings(await fs.readFile(filePath, 'utf-8'));
   let content = original;
   for (const edit of edits) {
     const oldText = normalizeLineEndings(edit.oldText);
     const newText = normalizeLineEndings(edit.newText);
-    if (content.includes(oldText)) {
-      content = content.replace(oldText, () => newText);
+    if (oldText === '') throw new Error('oldText must not be empty');
+    const exactOffsets = [];
+    let pos = content.indexOf(oldText);
+    while (pos !== -1) {
+      exactOffsets.push(pos);
+      pos = content.indexOf(oldText, pos + 1);
+    }
+    if (exactOffsets.length > 1) {
+      const lines = exactOffsets.map((idx) => lineNumberAt(content, idx));
+      throw new Error(`oldText matched ${exactOffsets.length} times (lines ${formatMatchLines(lines)}); add surrounding context so the match is unique`);
+    }
+    if (exactOffsets.length === 1) {
+      const idx = exactOffsets[0];
+      content = content.slice(0, idx) + newText + content.slice(idx + oldText.length);
       continue;
     }
     // Exact match failed — retry line-by-line with whitespace tolerance, preserving indentation.
     const oldLines = oldText.split('\n');
     const contentLines = content.split('\n');
-    let matched = false;
+    const matchStarts = [];
     for (let i = 0; i <= contentLines.length - oldLines.length; i++) {
-      const window = contentLines.slice(i, i + oldLines.length);
-      const isMatch = oldLines.every((oldLine, j) => oldLine.trim() === window[j].trim());
-      if (!isMatch) continue;
-      const baseIndent = contentLines[i].match(/^\s*/)[0];
-      const newLines = newText.split('\n').map((line, j) => {
-        if (j === 0) return baseIndent + line.trimStart();
-        const oldIndent = (oldLines[j]?.match(/^\s*/) || [''])[0];
-        const newIndent = (line.match(/^\s*/) || [''])[0];
-        if (oldIndent && newIndent) {
-          const relative = Math.max(0, newIndent.length - oldIndent.length);
-          return baseIndent + ' '.repeat(relative) + line.trimStart();
-        }
-        return line;
-      });
-      contentLines.splice(i, oldLines.length, ...newLines);
-      content = contentLines.join('\n');
-      matched = true;
-      break;
+      const isMatch = oldLines.every((oldLine, j) => oldLine.trim() === contentLines[i + j].trim());
+      if (isMatch) matchStarts.push(i);
     }
-    if (!matched) throw new Error(`could not find exact match for edit:\n${edit.oldText}`);
+    if (matchStarts.length === 0) throw new Error(`could not find exact match for edit:\n${edit.oldText}`);
+    if (matchStarts.length > 1) {
+      const lines = matchStarts.map((i) => i + 1);
+      throw new Error(`oldText matched ${matchStarts.length} times (lines ${formatMatchLines(lines)}); add surrounding context so the match is unique`);
+    }
+    const i = matchStarts[0];
+    const baseIndent = contentLines[i].match(/^\s*/)[0];
+    const newLines = newText.split('\n').map((line, j) => {
+      if (j === 0) return baseIndent + line.trimStart();
+      const oldIndent = (oldLines[j]?.match(/^\s*/) || [''])[0];
+      const newIndent = (line.match(/^\s*/) || [''])[0];
+      if (oldIndent && newIndent) {
+        const relative = Math.max(0, newIndent.length - oldIndent.length);
+        return baseIndent + ' '.repeat(relative) + line.trimStart();
+      }
+      return line;
+    });
+    contentLines.splice(i, oldLines.length, ...newLines);
+    content = contentLines.join('\n');
   }
   refuseRedactedWrite(original, content);
 
@@ -182,13 +272,20 @@ export function register(server) {
         path: z.string(),
         tail: z.number().optional().describe('If provided, returns only the last N lines'),
         head: z.number().optional().describe('If provided, returns only the first N lines'),
+        startLine: z.number().int().min(1).optional().describe('1-based start line'),
+        endLine: z.number().int().min(1).optional().describe('1-based end line, inclusive'),
       },
     },
-    async ({ path: p, tail, head }) => {
+    async ({ path: p, tail, head, startLine, endLine }) => {
       try {
+        const hasRange = startLine !== undefined || endLine !== undefined;
+        if (hasRange && (head !== undefined || tail !== undefined)) throw new Error('cannot combine startLine/endLine with head/tail');
         if (tail && head) throw new Error('cannot specify both head and tail');
+        if (startLine !== undefined && endLine !== undefined && endLine < startLine) throw new Error('endLine must be >= startLine');
         const real = await resolveRealUnderRoot(p);
-        const text = tail ? await tailFile(real, tail) : head ? await headFile(real, head) : await fs.readFile(real, 'utf-8');
+        const text = hasRange
+          ? await readLineRange(real, startLine ?? 1, endLine ?? Infinity)
+          : tail ? await tailFile(real, tail) : head ? await headFile(real, head) : await fs.readFile(real, 'utf-8');
         return ok(text);
       } catch (e) {
         return fail(e);

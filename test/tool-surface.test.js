@@ -40,9 +40,10 @@ const RAISES = [
   { date: '2026-11-02', why: 'ss: SS_STEP points at the session-file doc by URL and names the successor exception (docs/feat/session-file.md § One writer, chained handoffs); 37304 before, 37428 after', chars: 124 },
   { date: '2026-12-15', why: 'ss: require ss for substantive read-only sessions and verbatim ## Asked (docs/plan/done/ss-for-substantive-readonly-sessions.md P1.1); 37883 before, 38008 after', chars: 125 },
   { date: '2026-12-26', why: 'ss: a chat the owner hands an ss path keeps that file, one writer at a time (docs/plan/done/ss-long-round.md); 38008 before, 38385 after', chars: 377 },
+  { date: '2026-12-27', why: '1A+: read_text_file startLine/endLine and search_content context (docs/plan/done/akimcp-4.9-improvements.md); 38385 before, 38666 after', chars: 281 },
 ];
 const BUDGET_CHARS = Math.round(BASELINE_CHARS * 1.1) + RAISES.reduce((sum, r) => sum + r.chars, 0);
-// Measured 2026-12-26 on the full surface (39 tools): 38385 chars, 39 under the budget.
+// Measured 2026-12-27 on the full surface (39 tools): 38666 chars, 39 under the budget.
 
 const server = createToolsServer();
 const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
